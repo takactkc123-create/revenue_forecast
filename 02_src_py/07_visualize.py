@@ -39,7 +39,7 @@ from matplotlib.patches import Patch
 if os.path.basename(os.getcwd()) == "02_src_py":
     os.chdir("..")
 
-from config import PREDICT_YEAR, MODEL_CONFIG_PATH
+from config import PREDICT_YEAR, MODEL_CONFIG_PATH, CI_LABEL, CI_LOW_COL, CI_HIGH_COL
 
 matplotlib.rcParams["font.family"] = ["MS Gothic", "Hiragino Sans", "DejaVu Sans"]
 matplotlib.rcParams["axes.unicode_minus"] = False
@@ -183,11 +183,11 @@ def _load_06_summary(year: int, s05: pd.Series) -> pd.Series | None:
 
 
 def _final_prediction(s: pd.Series, a: pd.Series | None) -> tuple[float, float, float, float, bool]:
-    """予測年の中心・95%区間の下限・上限・前年比（%）と、06 の値を使ったかを返す（fig4・fig7 で共通。2026-12-17追加）
+    """予測年の中心・信頼区間（CONFORMAL_COVERAGE）の下限・上限・前年比（%）と、06 の値を使ったかを返す（fig4・fig7 で共通。2026-12-17追加）
     06 のサマリーに最終予測があれば 06（補正後）の値、なければ 05 の値を使う。"""
     central  = float(s["予測合計_億円"])
-    ci_low   = float(s["CI下限_95%_億円"])
-    ci_high  = float(s["CI上限_95%_億円"])
+    ci_low   = float(s[CI_LOW_COL])
+    ci_high  = float(s[CI_HIGH_COL])
     pct_chg  = float(s["前年比率_%"])
     adjusted = False
     if a is not None and "最終予測合計_億円" in a.index:
@@ -195,9 +195,9 @@ def _final_prediction(s: pd.Series, a: pd.Series | None) -> tuple[float, float, 
         central  = float(a["最終予測合計_億円"])
         pct_chg  = (central - prev_act) / prev_act * 100
         adjusted = True
-        if "CI下限_95%_億円" in a.index:   # 06 の合計の区間（過去年検証のぶれ）
-            ci_low  = float(a["CI下限_95%_億円"])
-            ci_high = float(a["CI上限_95%_億円"])
+        if CI_LOW_COL in a.index:   # 06 の合計の区間（過去年検証のぶれ）
+            ci_low  = float(a[CI_LOW_COL])
+            ci_high = float(a[CI_HIGH_COL])
     return central, ci_low, ci_high, pct_chg, adjusted
 
 
@@ -277,7 +277,7 @@ def fig4_prediction_summary(year: int, show: bool):
     ax_main.set_ylim(-0.65, 0.95)
     ax_main.set_yticks([])
     ax_main.set_xlabel("課税合計（億円）", fontsize=11)
-    ax_main.set_title(f"{year}年度 住民税課税合計 予測結果（95%信頼区間つき）",
+    ax_main.set_title(f"{year}年度 住民税課税合計 予測結果（{CI_LABEL}%信頼区間つき）",
                       fontsize=13, fontweight="bold")
     ax_main.xaxis.set_major_formatter(mticker.FuncFormatter(lambda x, _: f"{x:.2f}億"))
     ax_main.grid(axis="x", alpha=0.4)
@@ -286,9 +286,9 @@ def fig4_prediction_summary(year: int, show: bool):
     ax_tbl.axis("off")
     table_data = [
         ["前年実績",            f"{prev_act:.2f} 億円", f"{year - 1}年度 確定実績"],
-        ["低い見積もり（下限）", f"{ci_low:.2f} 億円",  "95%信頼区間の下限"],
+        ["低い見積もり（下限）", f"{ci_low:.2f} 億円",  f"{CI_LABEL}%信頼区間の下限"],
         ["予測中央値",          f"{central:.2f} 億円",  f"前年比 {pct_chg:+.2f}%"],
-        ["高い見積もり（上限）", f"{ci_high:.2f} 億円",  "95%信頼区間の上限"],
+        ["高い見積もり（上限）", f"{ci_high:.2f} 億円",  f"{CI_LABEL}%信頼区間の上限"],
         ["予測人員",            f"{n_people:,} 人",     f"{year}年度 推計"],
     ]
     if pop_rate is not None:   # 06 で予測年の人数を指定したとき
@@ -340,15 +340,15 @@ def fig5_correction_comparison(year: int, show: bool):
         return
     s = pd.read_csv(sum_path, encoding="utf-8-sig").iloc[0]
     a = _load_06_summary(year, s)
-    need = ["補正前合計_億円", "補正なし_CI下限_95%_億円", "補正なし_CI上限_95%_億円",
-            "最終予測合計_億円", "CI下限_95%_億円", "CI上限_95%_億円"]
+    need = ["補正前合計_億円", "補正なし_" + CI_LOW_COL, "補正なし_" + CI_HIGH_COL,
+            "最終予測合計_億円", CI_LOW_COL, CI_HIGH_COL]
     if a is None or any(c not in a.index for c in need):
         print("  06 のサマリーに補正なしの区間がない → fig5 スキップ（06 を実行し直すこと）")
         return
 
     prev_act = float(s["前年実績_億円"])
-    c0, lo0, hi0 = float(a["補正前合計_億円"]), float(a["補正なし_CI下限_95%_億円"]), float(a["補正なし_CI上限_95%_億円"])
-    c1, lo1, hi1 = float(a["最終予測合計_億円"]), float(a["CI下限_95%_億円"]), float(a["CI上限_95%_億円"])
+    c0, lo0, hi0 = float(a["補正前合計_億円"]), float(a["補正なし_" + CI_LOW_COL]), float(a["補正なし_" + CI_HIGH_COL])
+    c1, lo1, hi1 = float(a["最終予測合計_億円"]), float(a[CI_LOW_COL]), float(a[CI_HIGH_COL])
     rows = [   # (y, ラベル, 中央, 下限, 上限, 色)
         (1.0, "補正なし\n（05 の予測）",     c0, lo0, hi0, "gray"),
         (0.0, "補正あり\n（06 の最終予測）", c1, lo1, hi1, "steelblue"),
@@ -384,7 +384,7 @@ def fig5_correction_comparison(year: int, show: bool):
     ax_main.set_yticks([y for y, *_ in rows])
     ax_main.set_yticklabels([label for _, label, *_ in rows], fontsize=10)
     ax_main.set_xlabel("課税合計（億円）", fontsize=11)
-    ax_main.set_title(f"{year}年度 補正あり・なしの予測と95%区間の比較", fontsize=13, fontweight="bold")
+    ax_main.set_title(f"{year}年度 補正あり・なしの予測と{CI_LABEL}%区間の比較", fontsize=13, fontweight="bold")
     ax_main.xaxis.set_major_formatter(mticker.FuncFormatter(lambda x, _: f"{x:.0f}億"))
     ax_main.grid(axis="x", alpha=0.4)
 
@@ -401,8 +401,8 @@ def fig5_correction_comparison(year: int, show: bool):
     overlap_txt = f"重なる（{overlap:.2f} 億円分）" if overlap > 0 else "重ならない"
     table_data = [
         ["予測中央値",     f"{c0:.2f} 億円",  f"{c1:.2f} 億円",  f"{c1 - c0:+.2f} 億円（{(c1 / c0 - 1) * 100:+.2f}%）"],
-        ["95%区間の下限", f"{lo0:.2f} 億円", f"{lo1:.2f} 億円", f"{lo1 - lo0:+.2f} 億円"],
-        ["95%区間の上限", f"{hi0:.2f} 億円", f"{hi1:.2f} 億円", f"{hi1 - hi0:+.2f} 億円"],
+        [f"{CI_LABEL}%区間の下限", f"{lo0:.2f} 億円", f"{lo1:.2f} 億円", f"{lo1 - lo0:+.2f} 億円"],
+        [f"{CI_LABEL}%区間の上限", f"{hi0:.2f} 億円", f"{hi1:.2f} 億円", f"{hi1 - hi0:+.2f} 億円"],
         ["区間の幅",       f"{width0:.2f} 億円（±{width0 / 2 / c0 * 100:.2f}%）",
                            f"{width1:.2f} 億円（±{width1 / 2 / c1 * 100:.2f}%）", f"{width1 - width0:+.2f} 億円"],
         ["前年比",         f"{(c0 / prev_act - 1) * 100:+.2f}%", f"{(c1 / prev_act - 1) * 100:+.2f}%", "—"],
@@ -517,7 +517,7 @@ def fig6_metrics_dashboard(val_df: pd.DataFrame, yearly_df: pd.DataFrame, show: 
 
 
 def fig7_tax_timeseries(yearly_df: pd.DataFrame, year: int, show: bool):
-    """税収時系列グラフ: 2020〜前年の実績 + 予測年の予測値（95%信頼区間つき）"""
+    """税収時系列グラフ: 2020〜前年の実績 + 予測年の予測値（信頼区間つき）"""
     sum_path = f"data/05out_prediction_summary_{year}.csv"
 
     if not os.path.exists(sum_path):
@@ -548,7 +548,7 @@ def fig7_tax_timeseries(yearly_df: pd.DataFrame, year: int, show: bool):
     ax.plot(year, pred_val, "D",
             color="coral", markersize=11, zorder=5, label=f"{year}年度 予測")
 
-    # 95%信頼区間（縦のエラーバー + 塗り）
+    # 信頼区間（縦のエラーバー + 塗り）
     ax.fill_between([year - 0.15, year + 0.15], ci_low, ci_high,
                     color="coral", alpha=0.20, zorder=2)
     ax.vlines(year, ci_low, ci_high, colors="coral", linewidth=2.0, zorder=4)

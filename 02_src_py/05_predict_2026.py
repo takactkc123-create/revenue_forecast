@@ -63,7 +63,7 @@ from tax_reform import (
 from config import (
     PREPARED_DATA_PATH, MODEL_CONFIG_PATH,
     PREDICT_YEAR, FEATURE_COLS, TARGET_COL,
-    FURUSATO_PARAMS, HOUSING_PARAMS, CONFORMAL_COVERAGE,
+    FURUSATO_PARAMS, HOUSING_PARAMS, CONFORMAL_COVERAGE, CI_LABEL, CI_LOW_COL, CI_HIGH_COL,
     WAGE_RATE_OVERRIDE, WAGE_RATE_DELTA, LGBM_PARAMS, ALL_INCOME_COLS,
     GROWTH_SOURCE, FORECAST_GROWTH_TABLE, KEEP_NAN_COLS, DEDUCTION_COLS,
 )
@@ -431,7 +431,7 @@ def main():
     q_cov, calib_info = compute_conformal_interval(
         config, df_prep, feature_cols, coverage=CONFORMAL_COVERAGE
     )
-    print(f"  {CONFORMAL_COVERAGE*100:.0f}%区間（課税と判定した人）: ±{q_cov:,.0f}円/人"
+    print(f"  {CI_LABEL}%区間（課税と判定した人）: ±{q_cov:,.0f}円/人"
           f"（{calib_info['calib_years'][0]}〜{calib_info['calib_years'][-1]}年で学習し、"
           f"{calib_info['test_year']}年の課税と判定した {calib_info['n_taxable']:,}人の誤差で測定）")
     if calib_info["n_non_taxable"] > 0:
@@ -511,8 +511,8 @@ def main():
     total_lower = pred_tax_lower.sum() / 1e8
     total_upper = pred_tax_upper.sum() / 1e8
     ## 個人の区間を全員分合計した値。全員が同時に区間の端まで外れた場合で、合計の信頼区間ではない（合計の区間は 06。2026-12-17）
-    print(f"  個人の{CONFORMAL_COVERAGE*100:.0f}%区間の合計 [{total_lower:.2f} 〜 {total_upper:.2f}] 億円"
-          f"（全員が同時に区間の端まで外れた場合の参考値。合計の{CONFORMAL_COVERAGE*100:.0f}%区間は 06）")
+    print(f"  個人の{CI_LABEL}%区間の合計 [{total_lower:.2f} 〜 {total_upper:.2f}] 億円"
+          f"（全員が同時に区間の端まで外れた場合の参考値。合計の{CI_LABEL}%区間は 06）")
     print(f"{'='*60}")
 
     # 年齢区分別内訳
@@ -534,8 +534,8 @@ def main():
 
     out_df = pred_df_out[out_cols].copy()
     out_df["pred_tax_amount"]                        = pred_tax
-    out_df[f"pred_tax_lower_{int(CONFORMAL_COVERAGE*100)}"] = pred_tax_lower
-    out_df[f"pred_tax_upper_{int(CONFORMAL_COVERAGE*100)}"] = pred_tax_upper
+    out_df[f"pred_tax_lower_{CI_LABEL}"] = pred_tax_lower
+    out_df[f"pred_tax_upper_{CI_LABEL}"] = pred_tax_upper
 
     out_path = f"data/05out_prediction_{args.year}.csv"
     sum_path = f"data/05out_prediction_summary_{args.year}.csv"
@@ -552,8 +552,8 @@ def main():
     pd.DataFrame([{
         "予測年度"        : args.year,
         "予測合計_億円"   : round(total_oku, 2),
-        f"CI下限_{int(CONFORMAL_COVERAGE*100)}%_億円": round(total_lower, 2),
-        f"CI上限_{int(CONFORMAL_COVERAGE*100)}%_億円": round(total_upper, 2),
+        CI_LOW_COL: round(total_lower, 2),
+        CI_HIGH_COL: round(total_upper, 2),
         "前年実績_億円"   : round(last_year_total, 2),
         "前年比_億円"     : round(diff, 2),
         "前年比率_%"      : round(diff / last_year_total * 100, 2),

@@ -44,6 +44,18 @@ df["年齢区分"] = pd.cut(df["年齢"], bins=bins, labels=labels, right=False)
 SAVE_DIR = "04_datacheck"
 
 
+def _year_axes(n_years: int, cell_size: tuple = (4, 3), n_cols: int = 3, **kwargs):
+    """年ごとの小さな図の枠を作る（列は n_cols、行は年数から切り上げ。余った枠は消す。2026-12-17追加）。
+    6年分なら 2行×3列で、図の大きさは cell_size × (3, 2)（既定で (12, 6)）。7年分以上でも止まらず、5年分以下でも空の枠が残らない。"""
+    n_rows = -(-n_years // n_cols)   # 切り上げ
+    fig, axes = plt.subplots(n_rows, n_cols,
+                             figsize=(cell_size[0] * n_cols, cell_size[1] * n_rows), **kwargs)
+    axes = np.atleast_1d(axes).flatten()
+    for ax in axes[n_years:]:
+        ax.set_visible(False)
+    return fig, axes
+
+
 
 # %%
 # --- fig0 : 課税・非課税分布（年度別） -------------------------------------
@@ -52,8 +64,7 @@ def plot_taxable_ratio_by_year(df, show: bool = False):
     年税額 が 0円（非課税）か非0円（課税）かの人数を年度別に棒グラフで比較する。
     """
     years = sorted(df["年度"].unique())
-    fig, axes = plt.subplots(2, 3, figsize=(12, 6))
-    axes = axes.flatten()
+    fig, axes = _year_axes(len(years))
 
     for i, year in enumerate(years):
         df_year = df[df["年度"] == year]
@@ -89,8 +100,7 @@ def plot_hist_by_year(df, col,show: bool = False): # , xticks, xlabels
     xlabels : 目盛りのラベルリスト"1000万"]）
     """
     years = sorted(df["年度"].unique())
-    fig, axes = plt.subplots(2, 3, figsize=(12, 6))
-    axes = axes.flatten()
+    fig, axes = _year_axes(len(years))
 
     for i, year in enumerate(years):
         df_year = df[(df["年度"] == year) & (df[col] > 0)]
@@ -333,8 +343,7 @@ def plot_scatter_by_year(df, x_col, y_col,show:bool = False):
     """
 
     years = sorted(df["年度"].unique())
-    fig, axes = plt.subplots(2, 3, figsize=(12, 6))
-    axes = axes.flatten()
+    fig, axes = _year_axes(len(years))
 
     for i, year in enumerate(years):
         df_year = df[(df["年度"] == year) & (df[x_col] > 0) & (df[y_col] > 0)]
@@ -399,8 +408,7 @@ def plot_scatter_by_tax_bracket(df, x_col, y_col, show:bool = False):
     years  = sorted(df["年度"].unique())
     colors = plt.cm.viridis(np.linspace(0, 1, len(_TAX_BRACKET_ORDER)))
 
-    fig, axes = plt.subplots(2, 3, figsize=(12, 6))
-    axes = axes.flatten()
+    fig, axes = _year_axes(len(years))
 
     for i, year in enumerate(years):
         df_year = df[(df["年度"] == year) & (df[x_col] > 0) & (df[y_col] > 0)].copy()
@@ -529,8 +537,7 @@ def plot_teigaku_reduction_by_age_gender(df, before_col="定額減税前_年税�
     gender_settings = [(0, "#1f77b4", "男性"), (1, "#e84393", "女性")]
 
     # sharey=True で6つのサブプロットのy軸スケールを統一（最大値は6年度中の最大値に自動的に揃う）
-    fig, axes = plt.subplots(2, 3, figsize=(15, 6), sharey=True)
-    axes = axes.flatten()
+    fig, axes = _year_axes(len(years), cell_size=(5, 3), sharey=True)
 
     for i, year in enumerate(years):
         ax      = axes[i]

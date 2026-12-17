@@ -83,6 +83,7 @@ from tax_reform import (
 from config import (
     PREPARED_DATA_PATH,
     PREDICT_YEAR, TARGET_COL, CONFORMAL_COVERAGE, POPULATION_RATE,
+    CI_LABEL, CI_LOW_COL, CI_HIGH_COL,
 )
 
 BACKTEST_PATH = "data/05out_forecast_backtest.csv"   # 05 の過去年検証（トレンド補正の根拠）
@@ -374,7 +375,6 @@ def main():
 
     # 合計の信頼区間: 過去年検証の年ごとのぶれから作る（compute_yearly_ci）。
     # 個人別の区間（上で補正した列）はモデルの個人単位の誤差だけを表すので、その合計は参考として残す。
-    pct       = int(round(CONFORMAL_COVERAGE * 100))
     lower_col = next((c for c in out_df.columns if c.startswith("pred_tax_lower")), None)
     upper_col = next((c for c in out_df.columns if c.startswith("pred_tax_upper")), None)
     ref_ci    = None
@@ -397,17 +397,17 @@ def main():
     ci_cols = {}
     if ci_method is not None:
         ci_cols = {
-            f"CI下限_{pct}%_億円": round(ci_low, 2),
-            f"CI上限_{pct}%_億円": round(ci_high, 2),
+            CI_LOW_COL: round(ci_low, 2),
+            CI_HIGH_COL: round(ci_high, 2),
             "CI方式"            : ci_method,
         }
-        print(f"  {pct}%信頼区間          : {ci_low:.2f} 〜 {ci_high:.2f} 億円（{ci_method}）")
+        print(f"  {CI_LABEL}%信頼区間          : {ci_low:.2f} 〜 {ci_high:.2f} 億円（{ci_method}）")
 
     # 補正なし（05 の予測そのまま）の区間: 補正ありと同じ方法・同じものさし（合計の誤差率）で作る（07 の fig5 で比べる）
     # 人口の指定があっても per_capita=False（補正なしには人口の前提がないため）
     raw_ci = compute_yearly_ci(bt_df, total_before_oku, CONFORMAL_COVERAGE) if bt_df is not None else None
     if raw_ci is not None:
-        print(f"  補正なしの{pct}%区間    : {raw_ci[0]:.2f} 〜 {raw_ci[1]:.2f} 億円（05 の予測 {total_before_oku:.2f} 億円に同じ方法で）")
+        print(f"  補正なしの{CI_LABEL}%区間    : {raw_ci[0]:.2f} 〜 {raw_ci[1]:.2f} 億円（05 の予測 {total_before_oku:.2f} 億円に同じ方法で）")
     if ref_ci is not None:
         ci_cols["参考_個人区間合計_下限_億円"] = round(ref_ci[0], 2)
         ci_cols["参考_個人区間合計_上限_億円"] = round(ref_ci[1], 2)
@@ -426,8 +426,8 @@ def main():
         summary_rows[0]["人口の乗率_根拠"] = pop_basis
         summary_rows[0]["課税者数"]        = n_taxable   # 乗率を掛けた課税者数
     if raw_ci is not None:   # 07 の fig5 の比較用（補正なしの区間）
-        summary_rows[0][f"補正なし_CI下限_{pct}%_億円"] = round(raw_ci[0], 2)
-        summary_rows[0][f"補正なし_CI上限_{pct}%_億円"] = round(raw_ci[1], 2)
+        summary_rows[0]["補正なし_" + CI_LOW_COL] = round(raw_ci[0], 2)
+        summary_rows[0]["補正なし_" + CI_HIGH_COL] = round(raw_ci[1], 2)
     for adj in adjustments:
         summary_rows[0][f"macro_{adj['name']}_億円"] = adj["effect_oku"]
 
