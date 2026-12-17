@@ -72,7 +72,6 @@ def _generate_ages(rng: np.random.Generator, n: int) -> np.ndarray:
 def _age_to_group(ages: np.ndarray) -> np.ndarray:
     """実年齢の配列から年齢区分ラベル（'20-24' 等）の配列を返す。"""
     ages = np.asarray(ages)
-    # 2026-09-12変更: 旧「80以上」を 80-84 / 85-89 / 90over の3区分に分割
     conditions = [
         ages < 25, ages < 30, ages < 35, ages < 40, ages < 45,
         ages < 50, ages < 55, ages < 60, ages < 65, ages < 70,
@@ -97,7 +96,7 @@ def _spouse_special_deduction(income_total: np.ndarray, has_spouse_special: np.n
 
 
 def _gen_rare(rng, n, prob, mean, std):
-    """低確率で発生するベクトル化所得生成の共通処理。非負に丸める。"""
+    # 低確率で発生するベクトル化所得生成の共通処理。非負に丸める。
     return np.where(
         rng.random(n) < prob,
         np.abs(rng.normal(mean, std, n)).round(0),
