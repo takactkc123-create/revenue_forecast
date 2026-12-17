@@ -229,6 +229,11 @@ _TAX_CREDIT_COLS = {
 # 確定申告分 = 全ドナー率 × (1 - one_stop_ratio) なので 0.20 に戻る（NTA観測値と一致）
 _DONATION_RATE = 0.20
 
+# 社会保険料控除の率（給与収入に対する割合）。会社員の本人負担（健康保険・厚生年金・雇用保険など）の近似。
+# 基準年・継続者・新規流入者で同じ値を使う。05 の翌年の推計（05_predict_2026.py の社会保険料控除）も 0.14 で、そろえておく
+# （2026-12-17: 基準年だけ 0.176 だったため、2020→2021年に税額の段差ができていた）
+_SOCIAL_INS_RATE = 0.14
+
 
 def _sum_incomes(salary_income: np.ndarray, inc: dict) -> np.ndarray:
     """総所得金額等 = 給与所得 + 給与以外の所得（_INCOME_COLS の順番で足す。基準年・新規流入者で共通。2026-12-17追加）"""
@@ -247,7 +252,7 @@ def _sum_deductions(ded: dict):
 
 
 def _gen_deductions(rng, n, age_arr, income_total, salary_gross):
-    """基準年の所得控除を生成する（2026-12-17 関数化。乱数を引く順番は関数化の前と同じ）。
+    """所得控除を生成する（基準年・新規流入者で共通。2026-12-17 関数化）。
 
     戻り値: (_DEDUCTION_COLS の key ごとの控除額の dict, 扶養人数, 配偶者の有無)
     """
@@ -260,9 +265,8 @@ def _gen_deductions(rng, n, age_arr, income_total, salary_gross):
     ded["spouse_special"] = _spouse_special_deduction(has_spouse_special)
     ded["dependent"]      = (n_dependent * 330_000).astype(int)
 
-    # 社会保険料控除: 給与収入の17%（実務近似）
-    # 財務省国民負担率（2026年度）より設定
-    ded["social_ins"] = (salary_gross * 0.176).round(0).astype(int)
+    # 社会保険料控除: 給与収入 × _SOCIAL_INS_RATE（説明は定数の所を参照）
+    ded["social_ins"] = (salary_gross * _SOCIAL_INS_RATE).round(0).astype(int)
 
     # 小規模企業共済等掛金控除（国税庁R4標本調査: 申告者の13%が適用）
     ded["small_biz"] = np.where(
@@ -548,7 +552,7 @@ def generate_dummy(n_per_year: int = N_PER_YEAR, years: list = None) -> pd.DataF
         total_inc_s = stay_df[inc_cols].sum(axis=1)
 
         stay_df["社会保険料控除"] = (
-            stay_df["給与収入"] * 0.14
+            stay_df["給与収入"] * _SOCIAL_INS_RATE
         ).round(0).astype(int)
         stay_df["基礎控除"] = (
             compute_basic_deduction(total_inc_s.values)
@@ -590,7 +594,7 @@ def generate_dummy(n_per_year: int = N_PER_YEAR, years: list = None) -> pd.DataF
         target_n  = round(n_per_year * POPULATION_GROWTH_RATES.get(yr, 1.0))
         n_new     = max(0, target_n - len(stay_df))
 
-        # ── 新規流入者（給与は独自水準。給与以外の所得は2026-09-13から初年度と同じ分布で生成）──
+        # ── 新規流入者（給与は独自水準。給与以外の所得は2026-09-13から、所得控除・住宅借入金特別控除は2026-12-17から、基準年と同じ関数で生成）──
         new_ids        = np.arange(current_df["仮ID"].max() + 1,
                                    current_df["仮ID"].max() + n_new + 1)
         new_age_arr    = _generate_ages(rng, n_new)
@@ -604,40 +608,20 @@ def generate_dummy(n_per_year: int = N_PER_YEAR, years: list = None) -> pd.DataF
         # （従来は全て0円固定だったため、年を追うごとに事業所得・不動産所得等の保有者が減っていた）
         new_inc   = _gen_non_salary_incomes(rng, n_new, new_age_arr)
         new_total = _sum_incomes(new_sal_net, new_inc)
-        new_dep_n      = rng.integers(0, 3, n_new)
-        new_dep        = (new_dep_n * 330_000).astype(int)
-        new_spo        = np.where(rng.random(n_new) < 0.20, 330_000, 0).astype(int)
-        new_si         = (new_sal_gross * 0.14).round(0).astype(int)
-        new_li         = np.where(rng.random(n_new) < 0.79,
-                                  rng.integers(10_000, _LIFE_INS_UPPER + 1, size=n_new), 0).astype(int)
-        new_eq         = np.where(rng.random(n_new) < 0.38,
-                                  rng.integers(5_000, _EARTHQUAKE_INS_UPPER + 1, size=n_new), 0).astype(int)
-        new_sbiz       = np.where(rng.random(n_new) < 0.13,
-                                  rng.integers(100_000, 840_001, size=n_new), 0).astype(int)
-        new_basic      = compute_basic_deduction(new_total).round(0).astype(int)
-        new_taxable    = (
-            new_total - new_si - new_li - new_eq - new_dep - new_spo - new_basic
-        ).clip(0).round(0).astype(int)
-
-        new_donation = np.where(rng.random(n_new) < _DONATION_RATE,
-                                rng.integers(10_000, 200_001, size=n_new), 0).astype(int)
-        new_zero = np.zeros(n_new, dtype=int)
-        new_ded  = {
-            "social_ins": new_si, "small_biz": new_sbiz, "life_ins": new_li, "earthquake": new_eq,
-            "casualty": new_zero, "medical": new_zero, "disability": new_zero, "widow": new_zero,
-            "spouse": new_spo, "spouse_special": new_zero, "dependent": new_dep, "basic": new_basic,
-            "working_student": new_zero, "donation": new_donation,
-        }
+        # 2026-12-17変更: 所得控除を基準年と同じ関数で作る（従来は扶養0〜2人、医療費・障害者などの控除が0円、
+        # 課税標準額から小規模企業共済・寄附金控除を引いていなかった）
+        new_ded, new_dep_n, new_has_spouse = _gen_deductions(rng, n_new, new_age_arr, new_total, new_sal_gross)
+        new_taxable = (new_total - _sum_deductions(new_ded)).clip(0)
         new_credits = {
             "housing" : _gen_housing_credit(rng, new_age_groups, yr),
             "furusato": _furusato_credit(new_taxable),
-            "foreign" : new_zero,
+            "foreign" : np.zeros(n_new, dtype=int),
             **_tax_credits(new_taxable, new_inc["income_dividend"],
                            new_inc["sep_stock_listed"], new_inc["sep_dividend_listed"]),
         }
-        new_tax = _compute_tax(new_taxable, new_credits, new_total, new_dep_n, (new_spo > 0).astype(int))
+        new_tax = _compute_tax(new_taxable, new_credits, new_total, new_dep_n, new_has_spouse.astype(int))
 
-        # 性別・徴収区分は、ほかの乱数をすべて引いたあとに、この順番で引く（2026-12-17 の関数化の前と同じ順番）
+        # 性別・徴収区分は、ほかの乱数をすべて引いたあとに、この順番で引く（新規流入者の給与は性別を使わないため）
         new_gender     = rng.choice([0, 1], size=n_new, p=GENDER_RATIO)
         new_collection = rng.choice([1, 2], size=n_new, p=[0.80, 0.20])
         new_df = _build_person_df(
