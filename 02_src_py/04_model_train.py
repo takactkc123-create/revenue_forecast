@@ -57,7 +57,7 @@ from config import (
     PREPARED_DATA_PATH, MODEL_DIR, MODEL_PATH, MODEL_CONFIG_PATH,
     TAX_REFORM_SNAPSHOT_PATH, TRAIN_YEARS, TEST_YEAR,
     FEATURE_COLS, TARGET_COL, LGBM_PARAMS,
-    VALIDATION_MODE, WF_MIN_TRAIN_YEARS,
+    VALIDATION_MODE, WF_MIN_TRAIN_YEARS, KEEP_NAN_COLS,
 )
 
 VAL_PATH    = "data/04out_val_result.csv"
@@ -129,17 +129,17 @@ def _predict_with_nontaxable(
     feat_cols: list,
 ) -> np.ndarray:
     ## モデル予測値を取得し、最小税額は各年度の均等割（tax_reform.py の表）となるよう設定
-    pred = np.maximum(model.predict(feat_df[feat_cols].fillna(0).values), min_tax_for_rows(raw_df))
+    pred = np.maximum(model.predict(feat_df[feat_cols].values), min_tax_for_rows(raw_df))
     ## tax_reform.py より関数を読み込み、非課税フラグを計算
     _fl  = non_taxable_flag_from_df(raw_df)
     return np.where(_fl, 0, pred)
 
 
-## 学習: 欠損を 0 で埋めた特徴量で LightGBM を学習する（05 の _fit_lgbm と同じ形。2026-12-17追加）
+## 学習: LightGBM を学習する（欠損は読み込み直後に埋めてある。KEEP_NAN_COLS は欠損のまま。05 の _fit_lgbm と同じ形。2026-12-17追加）
 def _fit_lgbm(train_df: pd.DataFrame, feat_cols: list) -> lgb.LGBMRegressor:
     model = lgb.LGBMRegressor(**LGBM_PARAMS)
     model.fit(
-        train_df[feat_cols].fillna(0).values,
+        train_df[feat_cols].values,
         train_df[TARGET_COL].values,
         callbacks=[lgb.log_evaluation(period=-1)],
     )
@@ -267,7 +267,9 @@ def main():
     missing   = [c for c in FEATURE_COLS if c not in df.columns]
     if missing:
         print(f"  ! 列なし（スキップ）: {missing}\n")
-    df[feat_cols] = df[feat_cols].fillna(0)
+    ## 欠損を 0 で埋める（config.py の KEEP_NAN_COLS の前年の列は欠損のまま残す。2026-12-17変更）
+    fill_cols = [c for c in feat_cols if c not in KEEP_NAN_COLS]
+    df[fill_cols] = df[fill_cols].fillna(0)
 
     # ── 税制改正補正（学習ラベル） ───────────────────────────────────────────
     ## 補正ルールは tax_reform.py の REFORMS。記録（スナップショット）が古ければ警告する（計算には影響しない）

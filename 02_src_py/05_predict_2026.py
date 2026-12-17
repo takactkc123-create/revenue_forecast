@@ -65,7 +65,7 @@ from config import (
     PREDICT_YEAR, FEATURE_COLS, TARGET_COL,
     FURUSATO_PARAMS, HOUSING_PARAMS, CONFORMAL_COVERAGE,
     WAGE_RATE_OVERRIDE, WAGE_RATE_DELTA, LGBM_PARAMS, ALL_INCOME_COLS,
-    GROWTH_SOURCE, FORECAST_GROWTH_TABLE,
+    GROWTH_SOURCE, FORECAST_GROWTH_TABLE, KEEP_NAN_COLS,
 )
 
 
@@ -78,10 +78,10 @@ def load_model_config(path: str) -> dict:
 
 # ─── 学習と予測（本番・信頼区間・過去年検証で共通） ──────────────────────────────
 def _fit_lgbm(train_df: pd.DataFrame, feature_cols: list, lgbm_params: dict) -> lgb.LGBMRegressor:
-    """欠損を 0 で埋めた特徴量で LightGBM を学習する（予測の _predict_tax と同じ埋め方。2026-12-17追加）"""
+    """LightGBM を学習する（欠損は読み込み直後に埋めてある。KEEP_NAN_COLS は欠損のまま。2026-12-17追加）"""
     model = lgb.LGBMRegressor(**lgbm_params)
     model.fit(
-        train_df[feature_cols].fillna(0).values,
+        train_df[feature_cols].values,
         train_df[TARGET_COL].values,
         callbacks=[lgb.log_evaluation(period=-1)],
     )
@@ -89,8 +89,8 @@ def _fit_lgbm(train_df: pd.DataFrame, feature_cols: list, lgbm_params: dict) -> 
 
 
 def _predict_tax(model: lgb.LGBMRegressor, df: pd.DataFrame, feature_cols: list, min_tax: int) -> np.ndarray:
-    """欠損を 0 で埋めて予測し、均等割を下限にそろえる（丸めない値を返す。非課税の0円はここでは掛けない。2026-12-17追加）"""
-    return np.maximum(model.predict(df[feature_cols].fillna(0).values), min_tax)
+    """予測し、均等割を下限にそろえる（欠損は呼び出す前に埋めてある。丸めない値を返す。非課税の0円はここでは掛けない。2026-12-17追加）"""
+    return np.maximum(model.predict(df[feature_cols].values), min_tax)
 
 
 # ─── 住宅ローン控除 翌年推計 ──────────────────────────────────────────────────
@@ -388,7 +388,9 @@ def main():
     min_tax      = get_min_tax(args.year)   # 予測年度の均等割（tax_reform.py の表）
 
     df_prep = pd.read_csv(PREPARED_DATA_PATH, encoding="utf-8-sig")
-    df_prep[feature_cols] = df_prep[feature_cols].fillna(0)
+    ## 欠損を 0 で埋める（config.py の KEEP_NAN_COLS の前年の列は欠損のまま残す。2026-12-17変更）
+    fill_cols = [c for c in feature_cols if c not in KEEP_NAN_COLS]
+    df_prep[fill_cols] = df_prep[fill_cols].fillna(0)
 
     # 全年度（label_correction 済み）で再学習
     label_reforms = load_reforms(
@@ -419,7 +421,7 @@ def main():
     if args.file:
         print(f"実データ読込: {args.file}")
         pred_df      = pd.read_csv(args.file, encoding="utf-8-sig")
-        pred_df[feature_cols] = pred_df[feature_cols].fillna(0)
+        pred_df[fill_cols] = pred_df[fill_cols].fillna(0)   # 上の fill_cols（KEEP_NAN_COLS は欠損のまま）
         feature_reforms = []
         pred_df_out  = pred_df
         pred_tax     = _predict_tax(model, pred_df, feature_cols, min_tax).round(0).astype(int)

@@ -168,7 +168,7 @@ def preprocess(df: pd.DataFrame) -> pd.DataFrame:
     ]
     df = df.merge(prev, on=["仮ID", "年度"], how="left")
 
-    df["総所得金額等_前年差"] = (df["総所得金額等"] - df["前年_総所得金額等"]).fillna(0)
+    df["総所得金額等_前年差"] = (df["総所得金額等"] - df["前年_総所得金額等"])   # 前年がない人は欠損のまま（0 だと「変化なし」になる。2026-12-17変更）
     df["継続者フラグ"]     = df["前年_総所得金額等"].notna().astype(int)
 
     # ── config.py の GENERATED_FEATURE_COLS と、実際に作った列が一致するか確認（2026-09-13追加）──
