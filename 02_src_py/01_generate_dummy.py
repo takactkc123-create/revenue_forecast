@@ -52,9 +52,7 @@ OUTPUT_PATH = RAW_DATA_PATH
 _LIFE_INS_UPPER       = 70_000   # 生命保険料控除（住民税）
 _EARTHQUAKE_INS_UPPER = 25_000   # 地震保険料控除（住民税）
 _DISABILITY_AMOUNT    = 260_000  # 障害者控除（普通）
-_SPECIAL_DISABILITY   = 300_000  # 障害者控除（特別）
 _WIDOW_AMOUNT         = 260_000  # 寡婦控除
-_SINGLE_PARENT_AMOUNT = 300_000  # ひとり親控除
 
 
 def _generate_ages(rng: np.random.Generator, n: int) -> np.ndarray:
@@ -85,7 +83,7 @@ def _age_to_group(ages: np.ndarray) -> np.ndarray:
     return np.select(conditions, choices, default="90over")
 
 
-def _spouse_special_deduction(income_total: np.ndarray, has_spouse_special: np.ndarray) -> np.ndarray:
+def _spouse_special_deduction(has_spouse_special: np.ndarray) -> np.ndarray:
     """
     配偶者特別控除（住民税）を段階計算する。
     配偶者の合計所得 48万〜133万円の場合に適用。
@@ -169,6 +167,256 @@ def _gen_non_salary_incomes(rng, n, age_arr):
     inc["sep_forestry"]        = _gen_rare(rng, n, 0.001, 2_000_000, 3_000_000)
     return inc
 
+# ─── 列名の対応（generate_dummy の中の名前 → 出力の列名。2026-12-17追加） ──────────────
+# 基準年・新規流入者の DataFrame の組み立て（_build_person_df）と、合計の計算で共通に使う。
+# 並びは出力の列の順番で、合計を足す順番でもある（小数は足す順番で最後の桁が変わることがあるため、順番を変えない）。
+
+## 所得（給与所得を除く）: _gen_non_salary_incomes の key → 列名
+_INCOME_COLS = {
+    "income_business"     : "事業所得_営業等",
+    "income_farming"      : "事業所得_農業",
+    "income_property"     : "不動産所得",
+    "income_interest"     : "利子所得",
+    "income_dividend"     : "配当所得",
+    "income_pension"      : "雑所得_公的年金等",
+    "income_misc_business": "雑所得_業務",
+    "income_other"        : "雑所得_その他",
+    "income_stcg"         : "総合短期譲渡所得",
+    "income_ltcg"         : "総合長期譲渡所得",
+    "income_occasional"   : "一時所得",
+    "sep_stcg_general"    : "分離_短期譲渡一般",
+    "sep_stcg_reduced"    : "分離_短期譲渡軽減",
+    "sep_ltcg_general"    : "分離_長期譲渡一般",
+    "sep_ltcg_specific"   : "分離_長期譲渡特定",
+    "sep_ltcg_reduced"    : "分離_長期譲渡軽減",
+    "sep_stock_general"   : "分離_一般株式譲渡",
+    "sep_stock_listed"    : "分離_特定株式譲渡",
+    "sep_dividend_listed" : "分離_上場株式配当",
+    "sep_futures"         : "分離_先物取引",
+    "sep_forestry"        : "分離_山林",
+}
+
+## 所得控除: _gen_deductions の key → 列名
+_DEDUCTION_COLS = {
+    "social_ins"     : "社会保険料控除",
+    "small_biz"      : "小規模企業共済等掛金控除",
+    "life_ins"       : "生命保険料控除",
+    "earthquake"     : "地震保険料控除",
+    "casualty"       : "雑損控除",
+    "medical"        : "医療費控除",
+    "disability"     : "障害者控除",
+    "widow"          : "寡婦控除",
+    "spouse"         : "配偶者控除",
+    "spouse_special" : "配偶者特別控除",
+    "dependent"      : "扶養控除",
+    "basic"          : "基礎控除",
+    "working_student": "勤労学生控除",
+    "donation"       : "寄附金控除",
+}
+
+## 税額控除: key → 列名
+_TAX_CREDIT_COLS = {
+    "housing"       : "住宅借入金特別控除",
+    "furusato"      : "寄附金税額控除",
+    "adjustment"    : "調整控除",
+    "dividend"      : "配当控除",
+    "foreign"       : "外国税額控除",
+    "dividend_split": "配当割額・株式等譲渡所得割額の控除",
+}
+
+# 寄附金控除（所得控除分）の適用率: 確定申告経由のふるさと納税等。ワンストップ特例者は対象外
+# 全ドナー率 = 確定申告率(NTA R4=0.20) / (1 - one_stop_ratio) ≈ 0.47 のうち、
+# 確定申告分 = 全ドナー率 × (1 - one_stop_ratio) なので 0.20 に戻る（NTA観測値と一致）
+_DONATION_RATE = 0.20
+
+
+def _sum_incomes(salary_income: np.ndarray, inc: dict) -> np.ndarray:
+    """総所得金額等 = 給与所得 + 給与以外の所得（_INCOME_COLS の順番で足す。基準年・新規流入者で共通。2026-12-17追加）"""
+    total = salary_income
+    for key in _INCOME_COLS:
+        total = total + inc[key]
+    return total
+
+
+def _sum_deductions(ded: dict):
+    """所得控除の合計（_DEDUCTION_COLS の順番で足す。基準年・継続者・新規流入者で共通。2026-12-17追加）"""
+    total = 0
+    for key in _DEDUCTION_COLS:
+        total = total + ded[key]
+    return total
+
+
+def _gen_deductions(rng, n, age_arr, income_total, salary_gross):
+    """基準年の所得控除を生成する（2026-12-17 関数化。乱数を引く順番は関数化の前と同じ）。
+
+    戻り値: (_DEDUCTION_COLS の key ごとの控除額の dict, 扶養人数, 配偶者の有無)
+    """
+    has_spouse         = rng.random(n) < 0.20
+    has_spouse_special = (~has_spouse) & (rng.random(n) < 0.04)
+    n_dependent        = rng.integers(0, 4, size=n)
+
+    ded = {}
+    ded["spouse"]         = np.where(has_spouse, 330_000, 0).astype(int)
+    ded["spouse_special"] = _spouse_special_deduction(has_spouse_special)
+    ded["dependent"]      = (n_dependent * 330_000).astype(int)
+
+    # 社会保険料控除: 給与収入の17%（実務近似）
+    # 財務省国民負担率（2026年度）より設定
+    ded["social_ins"] = (salary_gross * 0.176).round(0).astype(int)
+
+    # 小規模企業共済等掛金控除（国税庁R4標本調査: 申告者の13%が適用）
+    ded["small_biz"] = np.where(
+        rng.random(n) < 0.13,
+        rng.integers(100_000, 840_001, size=n), 0,
+    ).astype(int)
+
+    # 生命保険料控除（国税庁R4標本調査: 申告者の79%が適用）
+    ded["life_ins"] = np.where(
+        rng.random(n) < 0.79,
+        rng.integers(10_000, _LIFE_INS_UPPER + 1, size=n), 0,
+    ).astype(int)
+
+    # 地震保険料控除（国税庁R4標本調査: 申告者の38%が適用）
+    ded["earthquake"] = np.where(
+        rng.random(n) < 0.38,
+        rng.integers(5_000, _EARTHQUAKE_INS_UPPER + 1, size=n), 0,
+    ).astype(int)
+
+    # 雑損控除（災害・盗難等。非常に稀）
+    ded["casualty"] = np.where(
+        rng.random(n) < 0.001,
+        rng.integers(100_000, 2_000_001, size=n), 0,
+    ).astype(int)
+
+    # 医療費控除（家族分も申告可能。厚生労働省: 年齢別医療費支出割合 × 全体適用率0.29（国税庁）より逆算）
+    # 支出割合 44以下:17.9% / 45-64:22.0% / 65以上:60.1% を人口ウェイトで全体0.29に整合
+    medical_probs = np.select(
+        [age_arr < 45, age_arr < 65],
+        [0.15, 0.19],
+        default=0.52, # 65歳以上
+    )
+    ded["medical"] = np.where(
+        rng.random(n) < medical_probs,
+        rng.integers(50_000, 500_000, size=n), 0,
+    ).astype(int)
+
+    # 障害者控除
+    ded["disability"] = np.where(rng.random(n) < 0.05, _DISABILITY_AMOUNT, 0).astype(int)
+
+    # 寡婦・ひとり親控除（合計0.04）
+    ded["widow"] = np.where(rng.random(n) < 0.04, _WIDOW_AMOUNT, 0).astype(int)
+
+    # 勤労学生控除（25歳未満の学生。26万円固定）
+    ded["working_student"] = np.where(
+        (age_arr < 25) & (rng.random(n) < 0.05), 260_000, 0
+    ).astype(int)
+
+    # 寄附金控除（所得控除分）。適用率は _DONATION_RATE の説明を参照
+    ded["donation"] = np.where(
+        rng.random(n) < _DONATION_RATE,
+        rng.integers(10_000, 200_001, size=n), 0,
+    ).astype(int)
+
+    # 基礎控除
+    ded["basic"] = compute_basic_deduction(income_total).round(0).astype(int)
+    return ded, n_dependent, has_spouse
+
+
+def _gen_housing_credit(rng, age_groups: np.ndarray, year: int) -> np.ndarray:
+    """住宅借入金特別控除（税額控除）を、年齢区分別の適用確率と、その年度の上限で生成する（基準年・新規流入者で共通。2026-12-17追加）"""
+    n     = len(age_groups)
+    probs = np.array([HOUSING_PROB_BY_AGE.get(ag, 0.0) for ag in age_groups])
+    return np.where(
+        rng.random(n) < probs,
+        rng.integers(50_000, get_housing_credit_upper(year) + 1, size=n), 0,
+    ).astype(int)
+
+
+def _furusato_credit(taxable: np.ndarray) -> np.ndarray:
+    """寄附金税額控除（ふるさと納税の住民税分）を課税標準額から推計する（基準年・継続者・新規流入者で共通。2026-12-17追加）"""
+    return estimate_furusato_resident_deduction(
+        taxable,
+        donation_rate=FURUSATO_PARAMS["donation_rate"],
+        one_stop_ratio=FURUSATO_PARAMS["one_stop_ratio"],
+    ).astype(int)
+
+
+def _tax_credits(taxable, dividend, stock_listed, dividend_listed) -> dict:
+    """調整控除・配当控除・配当割額等の控除を計算する（基準年・継続者・新規流入者で共通。2026-12-17追加）"""
+    return {
+        # 調整控除（住民税・所得税の人的控除差を補正。簡略化: 課税者一律2,500円）
+        "adjustment"    : np.where(taxable > 0, 2_500, 0).astype(int),
+        # 配当控除（総合課税の配当所得に対して2.8%）
+        "dividend"      : (dividend * 0.028).round(0).astype(int),
+        # 配当割額・株式等譲渡所得割額の控除（源泉徴収済み5%相当）
+        "dividend_split": ((stock_listed + dividend_listed) * 0.05).round(0).astype(int),
+    }
+
+
+def _compute_tax(taxable, credits: dict, income_total, n_dependent, has_spouse) -> np.ndarray:
+    """年税額 = max(課税標準額×10% − 税額控除の合計, 0) + 均等割5,300円。非課税の人は0円（基準年・継続者・新規流入者で共通。2026-12-17追加）
+
+    均等割 5,300円などの値は、ダミーの世界を作る設定として 01 に置いている（tax_reform の表には移さない）。
+    """
+    tax = (
+        np.maximum(
+            taxable * 0.10
+            - credits["housing"]
+            - credits["furusato"]
+            - credits["adjustment"]
+            - credits["dividend"]
+            - credits["dividend_split"],
+            0,
+        ) + 5_300
+    ).round(0).astype(int)
+    is_non_taxable = compute_non_taxable_flag(income_total, n_dependent, has_spouse)
+    return np.where(is_non_taxable, 0, tax).astype(int)
+
+
+def _split_tax(tax: np.ndarray) -> dict:
+    """年税額を市町村・都道府県の均等割・所得割に分ける（EDA用の内訳列。03でdrop。2026-12-17追加）
+    市町村: 均等割3,500円 + 所得割6%、都道府県: 均等割1,800円 + 所得割4% ※1,800円については大阪府で設定
+    """
+    itp = np.maximum(tax - 5_300, 0).astype(float)
+    nz  = tax > 0
+    return {
+        "市町村_均等割"  : np.where(nz, 3_500, 0).astype(int),
+        "市町村_所得割"  : (itp * 0.6).round(0).astype(int),
+        "都道府県_均等割": np.where(nz, 1_800, 0).astype(int),
+        "都道府県_所得割": (itp * 0.4).round(0).astype(int),
+    }
+
+
+def _to_int(values) -> np.ndarray:
+    return np.asarray(values).round(0).astype(int)
+
+
+def _build_person_df(ids, year, gender, ages, age_groups, salary_gross, salary_income,
+                     inc: dict, ded: dict, n_dependent, taxable, credits: dict, tax, collection) -> pd.DataFrame:
+    """1年分の人の DataFrame を、出力の列の順番で組み立てる（基準年・新規流入者で共通。2026-12-17追加）"""
+    cols = {
+        "仮ID"    : ids,
+        "年度"    : year,
+        "性別"    : gender,
+        "年齢"    : ages,
+        "年齢区分": age_groups,
+        # 収入
+        "給与収入"        : _to_int(salary_gross),
+        "雑収入_公的年金等": _to_int(inc["income_pension_gross"]),
+        # 所得
+        "給与所得": _to_int(salary_income),
+    }
+    cols.update({col: _to_int(inc[key]) for key, col in _INCOME_COLS.items()})        # 所得・分離課税所得
+    cols.update({col: _to_int(ded[key]) for key, col in _DEDUCTION_COLS.items()})     # 所得控除
+    cols["扶養人数"]   = n_dependent
+    cols["課税標準額"] = _to_int(taxable)                                              # 課税所得
+    cols.update({col: _to_int(credits[key]) for key, col in _TAX_CREDIT_COLS.items()})  # 税額控除
+    cols["年税額"]   = _to_int(tax)
+    cols["徴収区分"] = collection
+    cols.update(_split_tax(tax))                                                      # EDA用内訳（モデルでは03でdrop）
+    cols["控除不足額"] = 0
+    return pd.DataFrame(cols)
+
 
 def generate_dummy(n_per_year: int = N_PER_YEAR, years: list = None) -> pd.DataFrame:
     """実データに近い個人住民税レコードを確定申告書第1表の列構成で生成する。"""
@@ -204,7 +452,7 @@ def generate_dummy(n_per_year: int = N_PER_YEAR, years: list = None) -> pd.DataF
         np.select(_age_sal_conds, [295, 438, 512, 574, 630, 663, 709, 735, 604, 472, 587], default=438) * 10_000,
         np.select(_age_sal_conds, [258, 370, 362, 351, 359, 369, 363, 356, 294, 240, 209], default=370) * 10_000,
     ).astype(float)
-    
+
     # 年齢割合は国税庁：民間給与の実態調査結果の「年齢階層別の給与所得者数」/　年齢階層別総人口　で分布
     _sal_prob = np.select(
         [age_arr < 25, age_arr < 60, age_arr < 65, age_arr < 75],
@@ -218,243 +466,35 @@ def generate_dummy(n_per_year: int = N_PER_YEAR, years: list = None) -> pd.DataF
     )
 
     # 給与以外の所得（2026-09-13: 新規加入者と共通の関数で生成。分布・確率は従来どおり）
-    _inc = _gen_non_salary_incomes(rng, n_per_year, age_arr)
-    income_business      = _inc["income_business"]
-    income_farming       = _inc["income_farming"]
-    income_property      = _inc["income_property"]
-    income_interest      = _inc["income_interest"]
-    income_dividend      = _inc["income_dividend"]
-    income_pension       = _inc["income_pension"]
-    income_misc_business = _inc["income_misc_business"]
-    income_other         = _inc["income_other"]
-    income_stcg          = _inc["income_stcg"]
-    income_ltcg          = _inc["income_ltcg"]
-    income_occasional    = _inc["income_occasional"]
-    sep_stcg_general     = _inc["sep_stcg_general"]
-    sep_stcg_reduced     = _inc["sep_stcg_reduced"]
-    sep_ltcg_general     = _inc["sep_ltcg_general"]
-    sep_ltcg_specific    = _inc["sep_ltcg_specific"]
-    sep_ltcg_reduced     = _inc["sep_ltcg_reduced"]
-    sep_stock_general    = _inc["sep_stock_general"]
-    sep_stock_listed     = _inc["sep_stock_listed"]
-    sep_dividend_listed  = _inc["sep_dividend_listed"]
-    sep_futures          = _inc["sep_futures"]
-    sep_forestry         = _inc["sep_forestry"]
-    income_pension_gross = _inc["income_pension_gross"]
+    inc = _gen_non_salary_incomes(rng, n_per_year, age_arr)
 
     # 給与所得を収入から計算
     income_salary  = compute_salary_income(income_salary_gross, year=years[0])
 
     n = n_per_year
 
-    income_total = (
-        income_salary + income_business + income_farming + income_property
-        + income_interest + income_dividend + income_pension + income_misc_business
-        + income_other + income_stcg + income_ltcg + income_occasional
-        + sep_stcg_general + sep_stcg_reduced + sep_ltcg_general + sep_ltcg_specific
-        + sep_ltcg_reduced + sep_stock_general + sep_stock_listed + sep_dividend_listed
-        + sep_futures + sep_forestry
-    )
+    income_total = _sum_incomes(income_salary, inc)
 
     # ── 所得控除の生成 ──────────────────────────────────────────────────────────
-    has_spouse         = rng.random(n) < 0.20
-    has_spouse_special = (~has_spouse) & (rng.random(n) < 0.04)
-    n_dependent        = rng.integers(0, 4, size=n)
-
-    deduct_spouse         = np.where(has_spouse, 330_000, 0).astype(int)
-    deduct_spouse_special = _spouse_special_deduction(income_total, has_spouse_special)
-    deduct_dependent      = (n_dependent * 330_000).astype(int)
-
-    # 社会保険料控除: 給与収入の17%（実務近似）
-    # 財務省国民負担率（2026年度）より設定
-    deduct_social_ins = (income_salary_gross * 0.176).round(0).astype(int)
-
-    # 小規模企業共済等掛金控除（国税庁R4標本調査: 申告者の13%が適用）
-    deduct_small_biz_ins = np.where(
-        rng.random(n) < 0.13,
-        rng.integers(100_000, 840_001, size=n), 0,
-    ).astype(int)
-
-    # 生命保険料控除（国税庁R4標本調査: 申告者の79%が適用）
-    deduct_life_ins = np.where(
-        rng.random(n) < 0.79,
-        rng.integers(10_000, _LIFE_INS_UPPER + 1, size=n), 0,
-    ).astype(int)
-
-    # 地震保険料控除（国税庁R4標本調査: 申告者の38%が適用）
-    deduct_earthquake = np.where(
-        rng.random(n) < 0.38,
-        rng.integers(5_000, _EARTHQUAKE_INS_UPPER + 1, size=n), 0,
-    ).astype(int)
-
-    # 雑損控除（災害・盗難等。非常に稀）
-    deduct_casualty = np.where(
-        rng.random(n) < 0.001,
-        rng.integers(100_000, 2_000_001, size=n), 0,
-    ).astype(int)
-
-    # 医療費控除（家族分も申告可能。厚生労働省: 年齢別医療費支出割合 × 全体適用率0.29（国税庁）より逆算）
-    # 支出割合 44以下:17.9% / 45-64:22.0% / 65以上:60.1% を人口ウェイトで全体0.29に整合
-    medical_probs = np.select(
-        [age_arr < 45, age_arr < 65],
-        [0.15, 0.19],
-        default=0.52, # 65歳以上
-    )
-    deduct_medical = np.where(
-        rng.random(n) < medical_probs,
-        rng.integers(50_000, 500_000, size=n), 0,
-    ).astype(int)
-
-    # 障害者控除
-    deduct_disability = np.where(rng.random(n) < 0.05, _DISABILITY_AMOUNT, 0).astype(int)
-
-    # 寡婦・ひとり親控除（合計0.04）
-    deduct_widow = np.where(rng.random(n) < 0.04, _WIDOW_AMOUNT, 0).astype(int)
-
-    # 勤労学生控除（25歳未満の学生。26万円固定）
-    deduct_working_student = np.where(
-        (age_arr < 25) & (rng.random(n) < 0.05), 260_000, 0
-    ).astype(int)
-
-    # 寄附金控除（所得控除分）: 確定申告経由のふるさと納税等。ワンストップ特例者は対象外
-    # 全ドナー率 = 確定申告率(NTA R4=0.20) / (1 - one_stop_ratio) ≈ 0.47
-    # 確定申告分 = 全ドナー率 × (1 - one_stop_ratio) → 0.20 に戻る（NTA観測値と一致）
-    _one_stop = FURUSATO_PARAMS["one_stop_ratio"]
-    _donation_rate = 0.20 / (1 - _one_stop) * (1 - _one_stop)  # = 0.20
-    deduct_donation_income = np.where(
-        rng.random(n) < _donation_rate,
-        rng.integers(10_000, 200_001, size=n), 0,
-    ).astype(int)
-
-    # 基礎控除
-    deduct_basic = compute_basic_deduction(income_total).round(0).astype(int)
-
-    deduct_total = (
-        deduct_social_ins + deduct_small_biz_ins + deduct_life_ins + deduct_earthquake
-        + deduct_casualty + deduct_medical + deduct_disability + deduct_widow
-        + deduct_spouse + deduct_spouse_special + deduct_dependent + deduct_basic
-        + deduct_working_student + deduct_donation_income
-    )
-    taxable_inc = (income_total - deduct_total).clip(0)
+    ded, n_dependent, has_spouse = _gen_deductions(rng, n, age_arr, income_total, income_salary_gross)
+    taxable_inc = (income_total - _sum_deductions(ded)).clip(0)
 
     # ── 税額控除の生成 ──────────────────────────────────────────────────────────
-    housing_probs      = np.array([HOUSING_PROB_BY_AGE.get(ag, 0.0) for ag in age_group_arr])
-    deduct_tax_housing = np.where(
-        rng.random(n) < housing_probs,
-        rng.integers(50_000, get_housing_credit_upper(years[0]) + 1, size=n), 0,
-    ).astype(int)
-
-    deduct_tax_furusato = estimate_furusato_resident_deduction(
-        taxable_inc,
-        donation_rate=FURUSATO_PARAMS["donation_rate"],
-        one_stop_ratio=FURUSATO_PARAMS["one_stop_ratio"],
-    ).astype(int)
-
-    # 調整控除（住民税・所得税の人的控除差を補正。簡略化: 課税者一律2,500円）
-    taxcredit_adjustment = np.where(taxable_inc > 0, 2_500, 0).astype(int)
-
-    # 配当控除（総合課税の配当所得に対して2.8%）
-    taxcredit_dividend = (income_dividend * 0.028).round(0).astype(int)
-
-    # 外国税額控除（ダミーでは0）
-    taxcredit_foreign = np.zeros(n, dtype=int)
-
-    # 配当割額・株式等譲渡所得割額の控除（源泉徴収済み5%相当）
-    taxcredit_dividend_split = ((sep_stock_listed + sep_dividend_listed) * 0.05).round(0).astype(int)
+    credits = {
+        "housing" : _gen_housing_credit(rng, age_group_arr, years[0]),
+        "furusato": _furusato_credit(taxable_inc),
+        "foreign" : np.zeros(n, dtype=int),   # 外国税額控除（ダミーでは0）
+        **_tax_credits(taxable_inc, inc["income_dividend"], inc["sep_stock_listed"], inc["sep_dividend_listed"]),
+    }
 
     # 税額 = max(課税所得×10% − 税額控除合計, 0) + 均等割（非課税者は0）
-    tax_amount = (
-        np.maximum(
-            taxable_inc * 0.10
-            - deduct_tax_housing 
-            - deduct_tax_furusato
-            - taxcredit_adjustment 
-            - taxcredit_dividend 
-            - taxcredit_dividend_split,
-            0,
-        ) + 5_300
-    ).round(0).astype(int)
-    is_non_taxable = compute_non_taxable_flag(
-        income_total, n_dependent, has_spouse.astype(int)
-    )
-    tax_amount = np.where(is_non_taxable, 0, tax_amount)
-
-    # 年税額を市町村・都道府県の均等割・所得割に分解（EDA用。03でdrop）
-    # 市町村: 均等割3,500円 + 所得割6%、都道府県: 均等割1,800円 + 所得割4% ※1,800円については大阪府で設定
-    _itp = np.maximum(tax_amount - 5_300, 0).astype(float)
-    _nz  = tax_amount > 0
+    tax_amount = _compute_tax(taxable_inc, credits, income_total, n_dependent, has_spouse.astype(int))
 
     collection = rng.choice([1, 2], size=n, p=[0.80, 0.20])
-    person_ids = np.arange(1, n + 1)
-
-    base_df = pd.DataFrame({
-        "仮ID"               : person_ids,
-        "年度"                    : years[0],
-        "性別"                  : gender,
-        "年齢"                     : age_arr,
-        "年齢区分"               : age_group_arr,
-        # 収入
-        "給与収入"     : income_salary_gross.round(0).astype(int),
-        "雑収入_公的年金等"    : income_pension_gross.round(0).astype(int),
-        # 所得
-        "給与所得"           : income_salary.round(0).astype(int),
-        "事業所得_営業等"         : income_business.round(0).astype(int),
-        "事業所得_農業"          : income_farming.round(0).astype(int),
-        "不動産所得"         : income_property.round(0).astype(int),
-        "利子所得"         : income_interest.round(0).astype(int),
-        "配当所得"         : income_dividend.round(0).astype(int),
-        "雑所得_公的年金等"          : income_pension.round(0).astype(int),
-        "雑所得_業務"    : income_misc_business.round(0).astype(int),
-        "雑所得_その他"            : income_other.round(0).astype(int),
-        "総合短期譲渡所得"             : income_stcg.round(0).astype(int),
-        "総合長期譲渡所得"             : income_ltcg.round(0).astype(int),
-        "一時所得"       : income_occasional.round(0).astype(int),
-        # 分離課税所得
-        "分離_短期譲渡一般"        : sep_stcg_general.round(0).astype(int),
-        "分離_短期譲渡軽減"        : sep_stcg_reduced.round(0).astype(int),
-        "分離_長期譲渡一般"        : sep_ltcg_general.round(0).astype(int),
-        "分離_長期譲渡特定"       : sep_ltcg_specific.round(0).astype(int),
-        "分離_長期譲渡軽減"        : sep_ltcg_reduced.round(0).astype(int),
-        "分離_一般株式譲渡"       : sep_stock_general.round(0).astype(int),
-        "分離_特定株式譲渡"        : sep_stock_listed.round(0).astype(int),
-        "分離_上場株式配当"     : sep_dividend_listed.round(0).astype(int),
-        "分離_先物取引"             : sep_futures.round(0).astype(int),
-        "分離_山林"            : sep_forestry.round(0).astype(int),
-        # 所得控除
-        "社会保険料控除"       : deduct_social_ins.round(0).astype(int),
-        "小規模企業共済等掛金控除"    : deduct_small_biz_ins.round(0).astype(int),
-        "生命保険料控除"         : deduct_life_ins.round(0).astype(int),
-        "地震保険料控除"   : deduct_earthquake.round(0).astype(int),
-        "雑損控除"         : deduct_casualty.round(0).astype(int),
-        "医療費控除"          : deduct_medical.round(0).astype(int),
-        "障害者控除"       : deduct_disability.round(0).astype(int),
-        "寡婦控除"            : deduct_widow.round(0).astype(int),
-        "配偶者控除"           : deduct_spouse.round(0).astype(int),
-        "配偶者特別控除"   : deduct_spouse_special.round(0).astype(int),
-        "扶養控除"        : deduct_dependent.round(0).astype(int),
-        "基礎控除"            : deduct_basic.round(0).astype(int),
-        "勤労学生控除"  : deduct_working_student.round(0).astype(int),
-        "寄附金控除"  : deduct_donation_income.round(0).astype(int),
-        "扶養人数"             : n_dependent,
-        # 課税所得
-        "課税標準額"          : taxable_inc.round(0).astype(int),
-        # 税額控除
-        "住宅借入金特別控除"      : deduct_tax_housing.round(0).astype(int),
-        "寄附金税額控除"     : deduct_tax_furusato.round(0).astype(int),
-        "調整控除"    : taxcredit_adjustment.round(0).astype(int),
-        "配当控除"      : taxcredit_dividend.round(0).astype(int),
-        "外国税額控除"       : taxcredit_foreign.round(0).astype(int),
-        "配当割額・株式等譲渡所得割額の控除": taxcredit_dividend_split.round(0).astype(int),
-        # 税額
-        "年税額"              : tax_amount.round(0).astype(int),
-        "徴収区分"         : collection,
-        # EDA用内訳（モデルでは03でdrop）
-        "市町村_均等割"          : np.where(_nz, 3_500, 0).astype(int),
-        "市町村_所得割"           : (_itp * 0.6).round(0).astype(int),
-        "都道府県_均等割"          : np.where(_nz, 1_800, 0).astype(int),
-        "都道府県_所得割"           : (_itp * 0.4).round(0).astype(int),
-        "控除不足額"               : 0,
-    })
+    base_df = _build_person_df(
+        np.arange(1, n + 1), years[0], gender, age_arr, age_group_arr,
+        income_salary_gross, income_salary, inc, ded, n_dependent, taxable_inc, credits, tax_amount, collection,
+    )
     all_dfs.append(base_df)
 
     current_df = base_df.copy()
@@ -485,8 +525,7 @@ def generate_dummy(n_per_year: int = N_PER_YEAR, years: list = None) -> pd.DataF
         stay_df["雑収入_公的年金等"] = (
             stay_df["雑収入_公的年金等"] * pen_trend * noise
         ).clip(0).round(0).astype(int)
-        for col in ["事業所得_農業"]:
-            stay_df[col] = (stay_df[col] * other_trend * noise).clip(0).round(0).astype(int)
+        stay_df["事業所得_農業"] = (stay_df["事業所得_農業"] * other_trend * noise).clip(0).round(0).astype(int)
         for col in ["事業所得_営業等", "不動産所得"]:
             stay_df[col] = (stay_df[col] * other_trend * noise).round(0).astype(int)
 
@@ -515,15 +554,7 @@ def generate_dummy(n_per_year: int = N_PER_YEAR, years: list = None) -> pd.DataF
             compute_basic_deduction(total_inc_s.values)
         ).round(0).astype(int)
 
-        total_dec_s = (
-            stay_df["社会保険料控除"] + stay_df["小規模企業共済等掛金控除"]
-            + stay_df["生命保険料控除"] + stay_df["地震保険料控除"]
-            + stay_df["雑損控除"] + stay_df["医療費控除"]
-            + stay_df["障害者控除"] + stay_df["寡婦控除"]
-            + stay_df["配偶者控除"] + stay_df["配偶者特別控除"]
-            + stay_df["扶養控除"] + stay_df["基礎控除"]
-            + stay_df["勤労学生控除"] + stay_df["寄附金控除"]
-        )
+        total_dec_s = _sum_deductions({key: stay_df[col] for key, col in _DEDUCTION_COLS.items()})
         stay_df["課税標準額"] = (total_inc_s - total_dec_s).clip(0).round(0).astype(int)
 
         # 住宅ローン控除: 年間消滅率で一部が0に
@@ -532,45 +563,27 @@ def generate_dummy(n_per_year: int = N_PER_YEAR, years: list = None) -> pd.DataF
             keep_housing, stay_df["住宅借入金特別控除"].values, 0
         ).astype(int)
 
-        stay_df["寄附金税額控除"] = estimate_furusato_resident_deduction(
-            stay_df["課税標準額"].values,
-            donation_rate=FURUSATO_PARAMS["donation_rate"],
-            one_stop_ratio=FURUSATO_PARAMS["one_stop_ratio"],
-        ).astype(int)
+        stay_df["寄附金税額控除"] = _furusato_credit(stay_df["課税標準額"].values)
 
         # 税額控除を更新
         stay_taxable = stay_df["課税標準額"].values
-        stay_df["調整控除"]    = np.where(stay_taxable > 0, 2_500, 0).astype(int)
-        stay_df["配当控除"]      = (stay_df["配当所得"].values * 0.028).round(0).astype(int)
-        stay_df["配当割額・株式等譲渡所得割額の控除"] = (
-            (stay_df["分離_特定株式譲渡"].values + stay_df["分離_上場株式配当"].values) * 0.05
-        ).round(0).astype(int)
-
-        stay_tax = (
-            np.maximum(
-                stay_taxable * 0.10
-                - stay_df["住宅借入金特別控除"].values
-                - stay_df["寄附金税額控除"].values
-                - stay_df["調整控除"].values
-                - stay_df["配当控除"].values
-                - stay_df["配当割額・株式等譲渡所得割額の控除"].values,
-                0,
-            ) + 5_300
-        ).round(0).astype(int)
-        stay_is_non_taxable = compute_non_taxable_flag(
-            total_inc_s.values,
-            stay_df["扶養人数"].values,
-            (stay_df["配偶者控除"].values > 0).astype(int),
+        stay_credits = _tax_credits(
+            stay_taxable, stay_df["配当所得"].values,
+            stay_df["分離_特定株式譲渡"].values, stay_df["分離_上場株式配当"].values,
         )
-        stay_df["年税額"] = np.where(stay_is_non_taxable, 0, stay_tax).astype(int)
+        for key, value in stay_credits.items():
+            stay_df[_TAX_CREDIT_COLS[key]] = value
+        stay_credits["housing"]  = stay_df["住宅借入金特別控除"].values
+        stay_credits["furusato"] = stay_df["寄附金税額控除"].values
+
+        stay_df["年税額"] = _compute_tax(
+            stay_taxable, stay_credits, total_inc_s.values,
+            stay_df["扶養人数"].values, (stay_df["配偶者控除"].values > 0).astype(int),
+        )
 
         # 均等割・所得割を更新（EDA用）
-        _s_itp = np.maximum(stay_df["年税額"].values - 5_300, 0).astype(float)
-        _s_nz  = stay_df["年税額"].values > 0
-        stay_df["市町村_均等割"] = np.where(_s_nz, 3_500, 0).astype(int)
-        stay_df["市町村_所得割"]  = (_s_itp * 0.6).round(0).astype(int)
-        stay_df["都道府県_均等割"] = np.where(_s_nz, 1_800, 0).astype(int)
-        stay_df["都道府県_所得割"]  = (_s_itp * 0.4).round(0).astype(int)
+        for col, value in _split_tax(stay_df["年税額"].values).items():
+            stay_df[col] = value
         stay_df["控除不足額"]      = 0
 
         # 人口成長率から目標人数を計算し、流入者数を調整
@@ -590,30 +603,7 @@ def generate_dummy(n_per_year: int = N_PER_YEAR, years: list = None) -> pd.DataF
         # 2026-09-13変更: 新規加入者にも給与以外の所得を初年度と同じ確率・分布で持たせる
         # （従来は全て0円固定だったため、年を追うごとに事業所得・不動産所得等の保有者が減っていた）
         new_inc   = _gen_non_salary_incomes(rng, n_new, new_age_arr)
-        new_total = (
-            new_sal_net
-            + new_inc["income_business"]
-            + new_inc["income_farming"]
-            + new_inc["income_property"]
-            + new_inc["income_interest"]
-            + new_inc["income_dividend"]
-            + new_inc["income_pension"]
-            + new_inc["income_misc_business"]
-            + new_inc["income_other"]
-            + new_inc["income_stcg"]
-            + new_inc["income_ltcg"]
-            + new_inc["income_occasional"]
-            + new_inc["sep_stcg_general"]
-            + new_inc["sep_stcg_reduced"]
-            + new_inc["sep_ltcg_general"]
-            + new_inc["sep_ltcg_specific"]
-            + new_inc["sep_ltcg_reduced"]
-            + new_inc["sep_stock_general"]
-            + new_inc["sep_stock_listed"]
-            + new_inc["sep_dividend_listed"]
-            + new_inc["sep_futures"]
-            + new_inc["sep_forestry"]
-        )
+        new_total = _sum_incomes(new_sal_net, new_inc)
         new_dep_n      = rng.integers(0, 3, n_new)
         new_dep        = (new_dep_n * 330_000).astype(int)
         new_spo        = np.where(rng.random(n_new) < 0.20, 330_000, 0).astype(int)
@@ -629,98 +619,31 @@ def generate_dummy(n_per_year: int = N_PER_YEAR, years: list = None) -> pd.DataF
             new_total - new_si - new_li - new_eq - new_dep - new_spo - new_basic
         ).clip(0).round(0).astype(int)
 
-        new_donation = np.where(rng.random(n_new) < _donation_rate,
+        new_donation = np.where(rng.random(n_new) < _DONATION_RATE,
                                 rng.integers(10_000, 200_001, size=n_new), 0).astype(int)
-        new_h_probs  = np.array([HOUSING_PROB_BY_AGE.get(ag, 0.0) for ag in new_age_groups])
-        new_housing  = np.where(
-            rng.random(n_new) < new_h_probs,
-            rng.integers(50_000, get_housing_credit_upper(yr) + 1, size=n_new), 0,
-        ).astype(int)
-        new_furusato = estimate_furusato_resident_deduction(
-            new_taxable,
-            donation_rate=FURUSATO_PARAMS["donation_rate"],
-            one_stop_ratio=FURUSATO_PARAMS["one_stop_ratio"],
-        ).astype(int)
-        new_adj   = np.where(new_taxable > 0, 2_500, 0).astype(int)
-        new_div_credit = (new_inc["income_dividend"] * 0.028).round(0).astype(int)
-        new_div_split  = ((new_inc["sep_stock_listed"] + new_inc["sep_dividend_listed"]) * 0.05).round(0).astype(int)
-        new_tax   = (
-            np.maximum(new_taxable * 0.10 - new_housing - new_furusato - new_adj
-                       - new_div_credit - new_div_split, 0) + 5_300
-        ).round(0).astype(int)
-        new_is_non_taxable = compute_non_taxable_flag(
-            new_total, new_dep_n, (new_spo > 0).astype(int)
-        )
-        new_tax = np.where(new_is_non_taxable, 0, new_tax).astype(int)
+        new_zero = np.zeros(n_new, dtype=int)
+        new_ded  = {
+            "social_ins": new_si, "small_biz": new_sbiz, "life_ins": new_li, "earthquake": new_eq,
+            "casualty": new_zero, "medical": new_zero, "disability": new_zero, "widow": new_zero,
+            "spouse": new_spo, "spouse_special": new_zero, "dependent": new_dep, "basic": new_basic,
+            "working_student": new_zero, "donation": new_donation,
+        }
+        new_credits = {
+            "housing" : _gen_housing_credit(rng, new_age_groups, yr),
+            "furusato": _furusato_credit(new_taxable),
+            "foreign" : new_zero,
+            **_tax_credits(new_taxable, new_inc["income_dividend"],
+                           new_inc["sep_stock_listed"], new_inc["sep_dividend_listed"]),
+        }
+        new_tax = _compute_tax(new_taxable, new_credits, new_total, new_dep_n, (new_spo > 0).astype(int))
 
-        new_df = pd.DataFrame({
-            "仮ID"              : new_ids,
-            "年度"                   : yr,
-            "性別"                 : rng.choice([0, 1], size=n_new, p=GENDER_RATIO),
-            "年齢"                    : new_age_arr,
-            "年齢区分"              : new_age_groups,
-            # 収入
-            "給与収入"    : new_sal_gross.round(0).astype(int),
-            "雑収入_公的年金等"   : new_inc["income_pension_gross"].round(0).astype(int),
-            # 所得
-            "給与所得"          : new_sal_net.round(0).astype(int),
-            "事業所得_営業等"        : new_inc["income_business"].round(0).astype(int),
-            "事業所得_農業"         : new_inc["income_farming"].round(0).astype(int),
-            "不動産所得"        : new_inc["income_property"].round(0).astype(int),
-            "利子所得"        : new_inc["income_interest"].round(0).astype(int),
-            "配当所得"        : new_inc["income_dividend"].round(0).astype(int),
-            "雑所得_公的年金等"         : new_inc["income_pension"].round(0).astype(int),
-            "雑所得_業務"   : new_inc["income_misc_business"].round(0).astype(int),
-            "雑所得_その他"           : new_inc["income_other"].round(0).astype(int),
-            "総合短期譲渡所得"            : new_inc["income_stcg"].round(0).astype(int),
-            "総合長期譲渡所得"            : new_inc["income_ltcg"].round(0).astype(int),
-            "一時所得"      : new_inc["income_occasional"].round(0).astype(int),
-            # 分離課税所得
-            "分離_短期譲渡一般"       : new_inc["sep_stcg_general"].round(0).astype(int),
-            "分離_短期譲渡軽減"       : new_inc["sep_stcg_reduced"].round(0).astype(int),
-            "分離_長期譲渡一般"       : new_inc["sep_ltcg_general"].round(0).astype(int),
-            "分離_長期譲渡特定"      : new_inc["sep_ltcg_specific"].round(0).astype(int),
-            "分離_長期譲渡軽減"       : new_inc["sep_ltcg_reduced"].round(0).astype(int),
-            "分離_一般株式譲渡"      : new_inc["sep_stock_general"].round(0).astype(int),
-            "分離_特定株式譲渡"       : new_inc["sep_stock_listed"].round(0).astype(int),
-            "分離_上場株式配当"    : new_inc["sep_dividend_listed"].round(0).astype(int),
-            "分離_先物取引"            : new_inc["sep_futures"].round(0).astype(int),
-            "分離_山林"           : new_inc["sep_forestry"].round(0).astype(int),
-            # 所得控除
-            "社会保険料控除"      : new_si,
-            "小規模企業共済等掛金控除"   : new_sbiz,
-            "生命保険料控除"        : new_li,
-            "地震保険料控除"  : new_eq,
-            "雑損控除"        : 0,
-            "医療費控除"         : 0,
-            "障害者控除"      : 0,
-            "寡婦控除"           : 0,
-            "配偶者控除"          : new_spo,
-            "配偶者特別控除"  : 0,
-            "扶養控除"       : new_dep,
-            "基礎控除"           : new_basic,
-            "勤労学生控除" : 0,
-            "寄附金控除" : new_donation,
-            "扶養人数"            : new_dep_n,
-            # 課税所得
-            "課税標準額"         : new_taxable,
-            # 税額控除
-            "住宅借入金特別控除"     : new_housing,
-            "寄附金税額控除"    : new_furusato,
-            "調整控除"   : new_adj,
-            "配当控除"     : new_div_credit,
-            "外国税額控除"      : 0,
-            "配当割額・株式等譲渡所得割額の控除": new_div_split,
-            # 税額
-            "年税額"             : new_tax,
-            "徴収区分"        : rng.choice([1, 2], size=n_new, p=[0.80, 0.20]),
-            # EDA用内訳
-            "市町村_均等割"         : np.where(new_tax > 0, 3_500, 0).astype(int),
-            "市町村_所得割"          : (np.maximum(new_tax - 5_300, 0) * 0.6).round(0).astype(int),
-            "都道府県_均等割"         : np.where(new_tax > 0, 1_800, 0).astype(int),
-            "都道府県_所得割"          : (np.maximum(new_tax - 5_300, 0) * 0.4).round(0).astype(int),
-            "控除不足額"              : 0,
-        })
+        # 性別・徴収区分は、ほかの乱数をすべて引いたあとに、この順番で引く（2026-12-17 の関数化の前と同じ順番）
+        new_gender     = rng.choice([0, 1], size=n_new, p=GENDER_RATIO)
+        new_collection = rng.choice([1, 2], size=n_new, p=[0.80, 0.20])
+        new_df = _build_person_df(
+            new_ids, yr, new_gender, new_age_arr, new_age_groups,
+            new_sal_gross, new_sal_net, new_inc, new_ded, new_dep_n, new_taxable, new_credits, new_tax, new_collection,
+        )
 
         year_df = pd.concat([stay_df, new_df], ignore_index=True)
         all_dfs.append(year_df)
