@@ -42,7 +42,7 @@ from config import (
     AGE_GROUPS, AGE_WEIGHTS, AGE_RANGE_BY_GROUP,
     HOUSING_PARAMS, HOUSING_PROB_BY_AGE,
     FURUSATO_PARAMS, RAW_DATA_PATH,
-    TRAIN_YEARS, TEST_YEAR, ALL_INCOME_COLS,
+    TRAIN_YEARS, TEST_YEAR, ALL_INCOME_COLS, DEDUCTION_COLS,
     APPLY_WAGE_GROWTH, SALARY_GROWTH_RATES, PENSION_GROWTH_RATES,
 )
 
@@ -213,6 +213,8 @@ _DEDUCTION_COLS = {
     "working_student": "勤労学生控除",
     "donation"       : "寄附金控除",
 }
+# config の DEDUCTION_COLS（03・05 の差引所得控除合計）と同じ並びであることを確かめる（2026-12-17追加）
+assert list(_DEDUCTION_COLS.values()) == DEDUCTION_COLS, "_DEDUCTION_COLS と config の DEDUCTION_COLS の並びが違う"
 
 ## 税額控除: key → 列名
 _TAX_CREDIT_COLS = {

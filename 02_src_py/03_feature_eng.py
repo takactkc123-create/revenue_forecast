@@ -48,6 +48,7 @@ from config import (
     RAW_DATA_PATH, PREPARED_DATA_PATH, SUMMARY_PATH,
     FURUSATO_PARAMS, AGE_MAP, ALL_INCOME_COLS,
     RAW_FEATURE_COLS, GENERATED_FEATURE_COLS,
+    DEDUCTION_COLS, LEAK_COLS,
 )
 
 
@@ -57,8 +58,7 @@ def preprocess(df: pd.DataFrame) -> pd.DataFrame:
 
     # ── リーク列の除外 ──────────────────────────────────────────────────────────
     # 均等割・所得割の合計 = 年税額（目的変数）のため説明変数に使用しない
-    # 実データCSVにこれらの列が含まれている場合もここでdropする
-    LEAK_COLS = ["市町村_均等割", "市町村_所得割", "都道府県_均等割", "都道府県_所得割", "控除不足額"]
+    # 実データCSVにこれらの列が含まれている場合もここでdropする（列の一覧は config の LEAK_COLS）
     df = df.drop(columns=[c for c in LEAK_COLS if c in df.columns])
 
     # ── 合計所得（ALL_INCOME_COLS に含まれる列を合計。存在しない列は0扱い）──────
@@ -102,16 +102,9 @@ def preprocess(df: pd.DataFrame) -> pd.DataFrame:
     # 意図: 「課税標準額＝合計所得−所得控除合計」という税額計算の骨格そのもの。14種類の控除列の
     #       和を明示的に渡す（理由は 総所得金額等 と同じく木モデルが加算を苦手とするため）。
     # 効果: 除外すると MAE +42円 / WMAPE +0.018pt 悪化。重要度7.16%で03生成特徴量の中で最大。
-    deduct_cols = [
-        "社会保険料控除", "小規模企業共済等掛金控除", "生命保険料控除",
-        "地震保険料控除", "雑損控除", "医療費控除",
-        "障害者控除", "寡婦控除", "配偶者控除", "配偶者特別控除",
-        "扶養控除", "基礎控除", "勤労学生控除",
-        "寄附金控除",
-    ]
     df["差引所得控除合計"] = sum(
         df[c] if c in df.columns else pd.Series(0, index=df.index)
-        for c in deduct_cols
+        for c in DEDUCTION_COLS   # 合計する14列は config（05 と共通）
     )
 
     # ── 税額控除（列がなければ概算補完）────────────────────────────────────────

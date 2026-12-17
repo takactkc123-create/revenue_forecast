@@ -65,7 +65,7 @@ from config import (
     PREDICT_YEAR, FEATURE_COLS, TARGET_COL,
     FURUSATO_PARAMS, HOUSING_PARAMS, CONFORMAL_COVERAGE,
     WAGE_RATE_OVERRIDE, WAGE_RATE_DELTA, LGBM_PARAMS, ALL_INCOME_COLS,
-    GROWTH_SOURCE, FORECAST_GROWTH_TABLE, KEEP_NAN_COLS,
+    GROWTH_SOURCE, FORECAST_GROWTH_TABLE, KEEP_NAN_COLS, DEDUCTION_COLS,
 )
 
 
@@ -292,15 +292,8 @@ def estimate_next_year(
         compute_basic_deduction(next_df["総所得金額等"].values)
     ).round(0).astype(int)
 
-    deduct_cols = [
-        "社会保険料控除", "小規模企業共済等掛金控除", "生命保険料控除",
-        "地震保険料控除", "雑損控除", "医療費控除",
-        "障害者控除", "寡婦控除", "配偶者控除", "配偶者特別控除",
-        "扶養控除", "基礎控除", "勤労学生控除",
-        "寄附金控除",
-    ]
     next_df["差引所得控除合計"] = sum(
-        next_df[c] for c in deduct_cols if c in next_df.columns
+        next_df[c] for c in DEDUCTION_COLS if c in next_df.columns   # 合計する14列は config（03 と共通）
     )
 
     safe_total = next_df["総所得金額等"].replace(0, np.nan)

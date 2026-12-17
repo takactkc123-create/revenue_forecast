@@ -17,7 +17,7 @@ if os.path.basename(os.getcwd()) == "02_src_py":
     os.chdir("..")
 
 from tax_reform import compute_income_tax_rate
-from config import ALL_INCOME_COLS
+from config import ALL_INCOME_COLS, RAW_DATA_PATH, LEAK_COLS
 
 print("Python version:", sys.version)
 
@@ -26,7 +26,7 @@ print("Python version:", sys.version)
 # %%
 
 # データ読み込み
-df = pd.read_csv("data/01out_individual_raw.csv", encoding="utf-8-sig")
+df = pd.read_csv(RAW_DATA_PATH, encoding="utf-8-sig")
 df.head()
 print(df.columns)
 print(df.dtypes)
@@ -122,9 +122,8 @@ def plot_hist_by_year(df, col,show: bool = False): # , xticks, xlabels
 #     税収との相関が強い。
 def plot_heatmap_TopBottom10(df, figsize=(10, 10), cmap='coolwarm',annot=True, show: bool = False):
 
-    # 03_feature_eng の LEAK_COLS と同じく税額の内訳列を除外してから相関を取る。
+    # config の LEAK_COLS（03_feature_eng と共通）の税額の内訳列を除外してから相関を取る。
     # 所得割・均等割は年税額の内訳そのもので相関が高いのは当然のため、表示しても情報にならない。
-    LEAK_COLS = ["市町村_均等割", "市町村_所得割", "都道府県_均等割", "都道府県_所得割", "控除不足額"]
     corr = (
         df.drop(columns=[c for c in LEAK_COLS if c in df.columns])
         .corr(numeric_only=True)["年税額"]
