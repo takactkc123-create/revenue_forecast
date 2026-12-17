@@ -33,7 +33,7 @@ tax_reform.py の REFORMS（feature_correction）を適用して税制改正を�
 
 【export】
   data/05out_prediction_YYYY.csv          ← 個人別予測値（信頼区間付き）
-  data/05out_prediction_summary_YYYY.csv  ← 合計・信頼区間サマリー
+  data/05out_prediction_summary_YYYY.csv  ← 合計・個人の区間の合計（参考。合計の信頼区間は 06）
   data/05out_forecast_backtest.csv        ← 05 と同じ方法で過去年を予測した誤差（06 のトレンド補正の根拠）
 
 
@@ -114,25 +114,55 @@ def compute_conformal_interval(
     df_prep: pd.DataFrame,
     feature_cols: list,
     coverage: float,
-) -> tuple[float, np.ndarray]:
+) -> tuple[float, dict]:
     """
-    TEST_YEAR のホールドアウト残差を使って信頼区間幅（±q）を計算する。
-    04 と同じ label_correction を適用してから residual を取る。
+    個人ごとの信頼区間の幅（±q）を split conformal prediction で計算する（2026-12-17 書き直し。A1・A2）。
+
+    - 学習に使っていない年で測る: train_years のうち test_year より前の年で学習し、test_year を予測する
+      （retrain_all では train_years に test_year が入るため、そのまま使うと学習した年で誤差を測ることになる）。
+    - 課税と判定した人だけで分位点をとる: 非課税と判定した人の区間は本番でも 0円に固定し、q を使わないため。
+      課税と判定したのに実績が均等割未満（0円を含む）の人は、区間の下限が均等割なのでどんな q でも外れる。外れ具合を ∞ にして数える。
+    - q は外れ具合の ⌈(n+1)×coverage⌉ 番目の値（split conformal の保証どおりの順位）。
+
+    保証される文: 課税と判定した人について、実績の税額がその人の区間に入る確率は coverage 以上
+    （test_year の実績で測った値。予測年の所得の推計と税制の表が正しいという前提での幅で、推計の外れや税制の変化は含まない）。
+    非課税と判定した人の判定の当たりは、戻り値の dict で別に示す。
+    個人の区間を全員分合計した値は「全員が同時に区間の端まで外れた場合」で、合計の信頼区間ではない（合計の区間は 06 が過去年検証から作る）。
+
+    戻り値: (q, 測った条件と判定の当たりの数の dict)
     """
+    test_year   = config["test_year"]
+    calib_years = [y for y in config["train_years"] if y < test_year]
     label_reforms = load_reforms(
-        target_year=max(config["train_years"] + [config["test_year"]]),
+        target_year=max(config["train_years"] + [test_year]),
         reform_type="label_correction",
     )
     df_corrected = apply_reforms(df_prep.copy(), label_reforms)
-    df_train     = df_corrected[df_corrected["年度"].isin(config["train_years"])].copy()
-    df_test      = df_corrected[df_corrected["年度"] == config["test_year"]].copy()
+    df_train     = df_corrected[df_corrected["年度"].isin(calib_years)].copy()
+    df_test      = df_corrected[df_corrected["年度"] == test_year].copy()
 
-    model_c    = _fit_lgbm(df_train, feature_cols, config["lgbm_params"])
-    pred_calib = _predict_tax(model_c, df_test, feature_cols, get_min_tax(config["test_year"]))
-    actual_calib = df_prep[df_prep["年度"] == config["test_year"]][TARGET_COL].values
-    scores = np.abs(actual_calib - pred_calib)
-    q      = float(np.quantile(scores, coverage))
-    return q, scores
+    min_tax  = get_min_tax(test_year)
+    model_c  = _fit_lgbm(df_train, feature_cols, config["lgbm_params"])
+    pred     = _predict_tax(model_c, df_test, feature_cols, min_tax)
+    raw_test = df_prep[df_prep["年度"] == test_year]
+    actual   = raw_test[TARGET_COL].values
+    non_tax  = non_taxable_flag_from_df(raw_test)
+
+    ## 外れ具合: 実績が均等割以上なら |実績 − 予測|、均等割未満ならどんな q でも区間に入らないので ∞
+    scores = np.where(actual >= min_tax, np.abs(actual - pred), np.inf)[~non_tax]
+    n      = len(scores)
+    k      = int(np.ceil((n + 1) * coverage))
+    q      = float(np.sort(scores)[k - 1]) if 1 <= k <= n else float("inf")
+    info = {
+        "calib_years"      : calib_years,
+        "test_year"        : test_year,
+        "n_taxable"        : n,
+        "n_non_taxable"    : int(non_tax.sum()),
+        "n_non_taxable_ok" : int((non_tax & (actual == 0)).sum()),   # 非課税と判定して実績も 0円
+        "n_non_taxable_ng" : int((non_tax & (actual > 0)).sum()),    # 非課税と判定して実績は課税
+        "n_taxable_ng"     : int((~non_tax & (actual < min_tax)).sum()),   # 課税と判定して実績は均等割未満
+    }
+    return q, info
 
 
 # ─── 伸び率の決め方（給与・年金・事業所得） ─────────────────────────────────
@@ -405,10 +435,17 @@ def main():
 
     # 信頼区間キャリブレーション
     print("信頼区間キャリブレーション中...")
-    q_cov, calib_scores = compute_conformal_interval(
+    q_cov, calib_info = compute_conformal_interval(
         config, df_prep, feature_cols, coverage=CONFORMAL_COVERAGE
     )
-    print(f"  {CONFORMAL_COVERAGE*100:.0f}%区間幅: ±{q_cov/1e4:.1f}万円/人\n")
+    print(f"  {CONFORMAL_COVERAGE*100:.0f}%区間（課税と判定した人）: ±{q_cov:,.0f}円/人"
+          f"（{calib_info['calib_years'][0]}〜{calib_info['calib_years'][-1]}年で学習し、"
+          f"{calib_info['test_year']}年の課税と判定した {calib_info['n_taxable']:,}人の誤差で測定）")
+    if calib_info["n_non_taxable"] > 0:
+        print(f"  非課税と判定した人: {calib_info['n_non_taxable']:,}人のうち実績も 0円 {calib_info['n_non_taxable_ok']:,}人"
+              f"（{calib_info['n_non_taxable_ok'] / calib_info['n_non_taxable'] * 100:.1f}%）")
+    print(f"  判定の外れ: 非課税と判定して実績は課税 {calib_info['n_non_taxable_ng']:,}人、"
+          f"課税と判定して実績は均等割未満 {calib_info['n_taxable_ng']:,}人\n")
 
     # 伸び率の方式と直接指定（直接指定・上乗せがあると、過去年検証でその偏りを測れない）
     growth_source = args.growth or GROWTH_SOURCE
@@ -480,7 +517,9 @@ def main():
     print(f"  うち課税者数（非課税除く）  : {n_taxable:>8,} 人")
     total_lower = pred_tax_lower.sum() / 1e8
     total_upper = pred_tax_upper.sum() / 1e8
-    print(f"  {CONFORMAL_COVERAGE*100:.0f}%信頼区間 [{total_lower:.2f} 〜 {total_upper:.2f}] 億円")
+    ## 個人の区間を全員分合計した値。全員が同時に区間の端まで外れた場合で、合計の信頼区間ではない（合計の区間は 06。2026-12-17）
+    print(f"  個人の{CONFORMAL_COVERAGE*100:.0f}%区間の合計 [{total_lower:.2f} 〜 {total_upper:.2f}] 億円"
+          f"（全員が同時に区間の端まで外れた場合の参考値。合計の{CONFORMAL_COVERAGE*100:.0f}%区間は 06）")
     print(f"{'='*60}")
 
     # 年齢区分別内訳
