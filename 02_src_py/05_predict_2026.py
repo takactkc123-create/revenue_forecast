@@ -65,7 +65,7 @@ from config import (
     PREDICT_YEAR, FEATURE_COLS, TARGET_COL,
     FURUSATO_PARAMS, HOUSING_PARAMS, CONFORMAL_COVERAGE, CI_LABEL, CI_LOW_COL, CI_HIGH_COL,
     WAGE_RATE_OVERRIDE, WAGE_RATE_DELTA, LGBM_PARAMS, ALL_INCOME_COLS,
-    GROWTH_SOURCE, FORECAST_GROWTH_TABLE, KEEP_NAN_COLS, DEDUCTION_COLS,
+    GROWTH_SOURCE, FORECAST_GROWTH_TABLE, KEEP_NAN_COLS, DEDUCTION_COLS, SOCIAL_INS_RATE_FORECAST,
 )
 
 
@@ -287,7 +287,7 @@ def estimate_next_year(
     gross_for_deduct = (
         next_df["給与収入"] if has_gross else next_df["給与所得"]
     )
-    next_df["社会保険料控除"] = (gross_for_deduct * 0.14).round(0).astype(int)
+    next_df["社会保険料控除"] = (gross_for_deduct * SOCIAL_INS_RATE_FORECAST).round(0).astype(int)
     next_df["基礎控除"]      = (
         compute_basic_deduction(next_df["総所得金額等"].values)
     ).round(0).astype(int)

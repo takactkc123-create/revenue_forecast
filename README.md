@@ -224,12 +224,12 @@ TRAIN は2020〜2025年の in-sample（最終モデル）、TEST はウォーク
 │   │
 │   ├── 04_model_train.py         # モデル学習・精度検証
 │   │     in  : data/03out_individual_prepared.csv
-│   │     out : models/04out_lgbm_model.txt, models/04out_model_config.json,
+│   │     out : models/04out_model_config.json,
 │   │           data/04out_val_result.csv, data/04out_yearly_result.csv,
 │   │           data/04out_walkforward_result.csv（--walkforward/--retrain-all時のみ）
 │   │
 │   ├── 05_predict_2026.py        # 翌年度予測
-│   │     in  : data/03out_individual_prepared.csv, models/04out_lgbm_model.txt, models/04out_model_config.json
+│   │     in  : data/03out_individual_prepared.csv, models/04out_model_config.json
 │   │     out : data/05out_prediction_YYYY.csv, data/05out_prediction_summary_YYYY.csv,
 │   │           data/05out_forecast_backtest.csv（過去年検証）
 │   │
@@ -271,14 +271,13 @@ TRAIN は2020〜2025年の in-sample（最終モデル）、TEST はウォーク
 │   └── 06out_prediction_adjusted_summary_2026.csv  # 補正後の合計・95%信頼区間 ← 06 の出力
 │
 └── models/                       # フォルダ内は .gitignore 対象だが、04out_model_config.json と tax_reform_snapshot.json だけ除外設定で公開
-    ├── 04out_lgbm_model.txt            # 【非公開】学習済みモデル ← 04 の出力
     ├── 04out_model_config.json         # 【公開】学習時の設定の記録（使った特徴量・学習年・パラメータ・検証モード）← 04 の出力
     └── tax_reform_snapshot.json  # 【公開】税制改正の補正ルールの記録（閲覧専用・編集しない）← tax_reform.py の出力
 ```
 
 **【非公開】** は `.gitignore` 対象でGitHubに公開されない。フォルダに付いている場合は中身すべてが対象。上記のほか `__pycache__/`・`*.pyc`・`.venv/` も対象だが、ツリーには記載していない。
 
-> `data/`と`models/04out_lgbm_model.txt`（学習済みモデル）は`.gitignore`対象（非公開）。`models/04out_model_config.json`だけは、このREADMEの結果がどの特徴量・学習年・検証モードで出たかを`config.py`を開かなくても確認できるよう公開している。`models/tax_reform_snapshot.json`も公開しており、`tax_reform.py`の`REFORMS`（補正ルールの唯一の正）の内容を書き出した閲覧専用の記録である。学習済みモデルは実データ由来の情報を含み得るため公開しない。
+> `data/`は`.gitignore`対象（非公開）。`models/04out_model_config.json`だけは、このREADMEの結果がどの特徴量・学習年・検証モードで出たかを`config.py`を開かなくても確認できるよう公開している。`models/tax_reform_snapshot.json`も公開しており、`tax_reform.py`の`REFORMS`（補正ルールの唯一の正）の内容を書き出した閲覧専用の記録である。学習済みモデルのファイルは保存しない（05 は 04 の JSON の設定で学習し直すため）。
 
 - 出力ファイル名の先頭2桁は、そのファイルを書き出したパイプラインのステップ番号を示す（例: `03out_`＝`03_feature_eng.py`の出力、`04out_model_config.json`＝`04_model_train.py`の出力）。例外は、番号付きのステップではなく`tax_reform.py`が書き出す`tax_reform_snapshot.json`。
 - 実データCSVに必要な列は `01_src_sql/00_CsvCreate.sql` にて指定。

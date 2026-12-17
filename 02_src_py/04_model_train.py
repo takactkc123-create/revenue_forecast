@@ -23,7 +23,6 @@ tax_reform.py の REFORMS（label_correction）を適用してから学習する
   tax_reform.py（REFORMS）               ← 税制改正の補正ルール
 
 【export】
-  models/04out_lgbm_model.txt              ← LightGBM モデルファイル
   models/04out_model_config.json           ← 特徴量・パラメータ設定（05 が参照）
   data/04out_val_result.csv          ← 個人別予測 vs 実測（TEST_YEAR の out-of-sample）
   data/04out_yearly_result.csv       ← 年度別合算精度
@@ -54,7 +53,7 @@ from tax_reform import (
     get_min_tax, min_tax_for_rows, non_taxable_flag_from_df,
 )
 from config import (
-    PREPARED_DATA_PATH, MODEL_DIR, MODEL_PATH, MODEL_CONFIG_PATH,
+    PREPARED_DATA_PATH, MODEL_DIR, MODEL_CONFIG_PATH,
     TAX_REFORM_SNAPSHOT_PATH, TRAIN_YEARS, TEST_YEAR,
     FEATURE_COLS, TARGET_COL, LGBM_PARAMS,
     VALIDATION_MODE, WF_MIN_TRAIN_YEARS, KEEP_NAN_COLS,
@@ -409,9 +408,7 @@ def main():
     }
     with open(MODEL_CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(model_config, f, ensure_ascii=False, indent=2)
-    model.booster_.save_model(MODEL_PATH)
 
-    print(f"\n→ {MODEL_PATH} にモデルを保存（訓練: {final_train_years[0]}〜{final_train_years[-1]}年）")
     print(f"→ {MODEL_CONFIG_PATH} に設定を保存")
     print(f"→ {VAL_PATH} に個人別検証結果を保存")
     print(f"→ {YEARLY_PATH} に年度別合算精度を保存")

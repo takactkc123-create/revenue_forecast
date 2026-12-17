@@ -22,7 +22,6 @@ RAW_DATA_PATH      = "data/01out_individual_raw.csv"
 PREPARED_DATA_PATH = "data/03out_individual_prepared.csv"
 SUMMARY_PATH       = "data/03out_individual_summary.csv"
 MODEL_DIR          = "models"
-MODEL_PATH         = "models/04out_lgbm_model.txt"
 MODEL_CONFIG_PATH  = "models/04out_model_config.json"
 TAX_REFORM_SNAPSHOT_PATH = "models/tax_reform_snapshot.json"   # tax_reform.py が書き出す補正ルールの記録（閲覧専用）
 
@@ -294,6 +293,11 @@ HOUSING_PROB_BY_AGE = {
 # 政府目標賃上げ率（春闘等）を参考に設定。
 WAGE_RATE_OVERRIDE = None   # 例: 0.025 → +2.5%固定。None → 実績から自動算出
 WAGE_RATE_DELTA    = 0.0    # 実績トレンドへの加算値（WAGE_RATE_OVERRIDE が None の場合のみ有効）
+
+# 翌年の社会保険料控除の見積もり: 給与収入 × この率（給与収入の列がなければ給与所得 × この率。2026-12-18追加）。
+# 会社員の本人負担（健康保険・厚生年金・雇用保険など）の近似。実データでは人により違う（国保・年金受給者など）。
+# 01_generate_dummy の _SOCIAL_INS_RATE（ダミーの世界の設定）と同じ 0.14 にしてある。ダミーで 05 の前提と 01 の作り方が合うため
+SOCIAL_INS_RATE_FORECAST = 0.14
 
 # 伸び率の方式（給与・年金・事業所得の外挿）。CLI の --growth で一時的に上書きできる。
 #   "auto"  : 既定。実績の全員平均の直近2年の伸び率
