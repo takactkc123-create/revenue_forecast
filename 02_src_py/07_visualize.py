@@ -498,6 +498,12 @@ def fig6_metrics_dashboard(val_df: pd.DataFrame, yearly_df: pd.DataFrame, show: 
                   labels=[f"{v:+.2f}%" for v in yearly_df["error_rate_pct"]],
                   padding=3, fontsize=9)
     ax2.axhline(0, color="black", linewidth=0.8)
+    # 縦軸は 0 を必ず含め、上下にラベルの余白をとる（2026-12-17）。
+    # 全年が同じ向きに外れると軸の端が 0 になり、0.00% の年のラベルが枠やタイトルに重なるため
+    vals = yearly_df["error_rate_pct"]
+    lo, hi = min(vals.min(), 0.0), max(vals.max(), 0.0)
+    pad = max(hi - lo, 0.01) * 0.25
+    ax2.set_ylim(lo - pad, hi + pad)
     ax2.set_xlabel("年度")
     ax2.set_ylabel("誤差率（%）")
     ax2.set_title("年度別 合算誤差率（予測 vs 実測）")
