@@ -31,6 +31,9 @@ TAX_REFORM_SNAPSHOT_PATH = "models/tax_reform_snapshot.json"   # tax_reform.py �
 # tax_reform.py 冒頭の年度別の表にある（自治体固有の均等割・非課税基準もそこで直す）。
 
 # ─── LightGBM ハイパーパラメータ ──────────────────────────────────────────────
+# ここを直したら 04 を実行し直す。04 はこの値で学習し、models/04out_model_config.json の lgbm_params にそのまま記録する。
+# 05 は JSON の lgbm_params の値で学習し直す（JSON と config が違えば 05 が警告する）。06・07 はパラメータを使わない。
+# 実際の学習に使った値は、JSON の lgbm_params を見れば分かる。
 LGBM_PARAMS = {
     "n_estimators"     : 500,
     "learning_rate"    : 0.05,
@@ -288,6 +291,12 @@ FORECAST_GROWTH_TABLE = {
 
 # ─── コンフォーマル予測（信頼区間）設定 ──────────────────────────────────────
 CONFORMAL_COVERAGE = 0.95   # 信頼水準（95%区間）
+
+# ─── 06: 予測年の人数 ─────────────────────────────────────────────────────────
+# 予測年の人数 ÷ 最新年の人数（05 の予測人員）。None は「最新年と同じ人数」で、人口の補正をしない（既定）。
+# 指定すると、06 のトレンド補正と信頼区間は過去年検証の 1人あたり誤差率 で計算する（人口の二重補正を防ぐため）。
+# CLI の --population-rate / --n-people が優先する。
+POPULATION_RATE: float | None = None
 
 # ─── 検証モード設定 ───────────────────────────────────────────────────────────
 # "standard"    : TRAIN_YEARS で学習 → TEST_YEAR で 1 回評価（デフォルト）

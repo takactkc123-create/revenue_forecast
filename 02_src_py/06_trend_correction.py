@@ -19,6 +19,8 @@
   将来の伸び率の当て外れなど外挿の誤差を含むため、個人別の区間（split conformal）の合計より広い。
   個人別CSVの個人ごとの区間は今までどおり（モデルの個人単位の誤差）なので、その合計とサマリーの区間は一致しない。
   --no-trend のときも幅は同じ方法で作るが、平均の偏りを打ち消さないので区間の中心はずれたままになる。
+  補正なし（05 の予測そのまま）の区間も同じ方法（合計の誤差率）で作り、サマリーの「補正なし_CI*」列に残す
+  （07 の fig5 で補正ありと並べて比べる。2026-12-17追加）。
 
 【import】
   data/05out_prediction_YYYY.csv      ← 05 の出力
@@ -36,25 +38,27 @@
   uv run python 06_trend_correction.py --year 2026
   uv run python 06_trend_correction.py --no-trend   # トレンド補正をスキップ
   uv run python 06_trend_correction.py --factor 0.98  # トレンド補正乗率を直接指定
+  uv run python 06_trend_correction.py --population-rate 0.988  # 予測年の人数を最新年の 98.8% とする
+  uv run python 06_trend_correction.py --n-people 97614         # 予測年の人数を直接指定
 
-【人口減少（死亡・転出）を反映したいとき → --factor を使う】 2026-09-12追記
+【予測年の人数（人口の増減）を反映したいとき → --population-rate / --n-people を使う】 2026-12-17変更
   05 は「予測年の対象者 ＝ 直近年の対象者そのまま」という前提で予測する
   （05 の estimate_next_year() が直近年のレコードをコピーして所得だけ伸ばすため、
    死亡・転出による減少も転入による増加も反映されない）。
-  このため人口が減少している自治体では予測が過大になる。その分を打ち消すには
-  --factor に「1 − 想定減少率」を渡す。
-
-    uv run python 06_trend_correction.py --factor 0.988   # 対象者が年1.2%減る想定
-    uv run python 06_trend_correction.py --factor 0.995   # 年0.5%減る想定
-
-  乗率は個人別予測値と信頼区間の両方に一律で掛かる。
+  人数の増減は、トレンド補正とは別の「人口の乗率」として 06 で掛ける。
+    - --population-rate: 予測年の人数 ÷ 最新年の人数（05 の予測人員）
+    - --n-people       : 予測年の人数。05 の予測人員との比を乗率にする（2つは同時に指定できない）
+    - 省略時は config の POPULATION_RATE（既定 None ＝ 人数は最新年と同じで、人口の処理を通らない）
+  計算の順番: 05 の予測 × トレンド補正 × 人口の乗率 → 税制改正マクロ補正。--factor と一緒に指定できる。
   根拠値は実データなら「前年にいたIDのうち翌年消えた割合 −  新規に現れたIDの割合」
   （＝消滅率と新規率の差引き）から算出できる。
 
-  ※ 引数なしで実行したときの自動算出（compute_trend_factor）は、05 の過去年検証の
-    平均誤差率（所得の外挿・対象者の固定などをすべて含む誤差）を打ち消すものである。
-    人口の増減も誤差に含まれるが、人口として個別には見ていない。
-    --factor を指定すると自動算出は使わない（人口の想定と自動算出は併用できない）。
+  ※ 人口の乗率は個人別CSVの税額・区間にも一律で掛ける。個人の税額そのものが変わるのではなく、
+    「個人別の合計 ＝ サマリーの合計」を保つための重みである。年齢構成の変化（高齢化など）は表せない。
+  ※ 人数を指定すると、自動のトレンド補正と合計の信頼区間は、過去年検証の「1人あたり誤差率」で計算する。
+    過去年検証の「誤差率」（合計の誤差）には過去の人数のずれも含まれるため、そのまま使うと人口の分を
+    二重に補正するから。このため --population-rate 1.0 と「指定なし」は結果が違う（意味が違うため）。
+  ※ 信頼区間は、人数の想定が当たっているときの幅。人数の想定の不確かさは入らない。
   ※ tax_reform.py の REFORMS の macro_correction に人口減少の行を追加しても効かない
     （apply_macro_reforms が扱うのは dependent_income_limit /
      special_dependent_allowance の2つのみ。それ以外は「未実装」警告を出して無視する）。
@@ -78,14 +82,23 @@ from tax_reform import (
 )
 from config import (
     PREPARED_DATA_PATH,
-    PREDICT_YEAR, TARGET_COL, CONFORMAL_COVERAGE,
+    PREDICT_YEAR, TARGET_COL, CONFORMAL_COVERAGE, POPULATION_RATE,
 )
 
 BACKTEST_PATH = "data/05out_forecast_backtest.csv"   # 05 の過去年検証（トレンド補正の根拠）
 
 
 # ─── トレンド補正乗率の算出 ───────────────────────────────────────────────────
-def compute_trend_factor(bt_df: pd.DataFrame) -> tuple[float, str]:
+def _error_column(bt_df: pd.DataFrame, per_capita: bool) -> str:
+    """人口を指定したときは 1人あたり誤差率（人数の違いを除いた誤差）を使う。"""
+    if per_capita:
+        if "1人あたり誤差率_%" in bt_df.columns:
+            return "1人あたり誤差率_%"
+        print("  ⚠ 過去年検証に 1人あたり誤差率_% の列がない → 誤差率_% を使う（人口の分を二重に補正する可能性あり）。05 を実行し直すこと")
+    return "誤差率_%"
+
+
+def compute_trend_factor(bt_df: pd.DataFrame, per_capita: bool = False) -> tuple[float, str]:
     """
     05 の過去年検証（05out_forecast_backtest.csv）の平均誤差率からトレンド補正乗率を算出する。
     過去年検証は、05 と同じ方法（直近年をコピーして所得を伸ばす）で過去の各年を予測し、実績と比べたもの。
@@ -96,14 +109,15 @@ def compute_trend_factor(bt_df: pd.DataFrame) -> tuple[float, str]:
     例: 平均誤差率 +2% → 乗率 0.980（予測を 2% 引き下げ）
         平均誤差率 -1% → 乗率 1.010（予測を 1% 引き上げ）
 
-    「人口補正後誤差率_%」の列があればそちらを使う（人口乗率を掛けた後に残る誤差だけを補正し、二重補正を防ぐ）。
+    per_capita=True（予測年の人数を指定したとき）は「1人あたり誤差率_%」を使う。
+    人数のずれを除いた偏りだけを補正し、人口の乗率との二重補正を防ぐため。
 
     Returns:
         (乗率, 根拠の説明文)
     """
     if bt_df.empty:
         return 1.0, "過去年検証の結果が空 → 補正なし"
-    err_col  = "人口補正後誤差率_%" if "人口補正後誤差率_%" in bt_df.columns else "誤差率_%"
+    err_col  = _error_column(bt_df, per_capita)
     mean_err = bt_df[err_col].mean()
     std_err  = bt_df[err_col].std()
     factor   = round(1.0 / (1.0 + mean_err / 100.0), 4)
@@ -112,7 +126,7 @@ def compute_trend_factor(bt_df: pd.DataFrame) -> tuple[float, str]:
     return factor, basis
 
 
-def compute_yearly_ci(bt_df: pd.DataFrame, total_oku: float, coverage: float):
+def compute_yearly_ci(bt_df: pd.DataFrame, total_oku: float, coverage: float, per_capita: bool = False):
     """
     05 の過去年検証の年ごとのぶれから、合計の信頼区間を作る。
 
@@ -123,11 +137,12 @@ def compute_yearly_ci(bt_df: pd.DataFrame, total_oku: float, coverage: float):
 
     個人別の区間（split conformal）はモデルの個人単位の誤差だけを表すので、合計の区間にはこちらを使う。
     そのため、個人別の区間の合計とは一致しない。
+    per_capita=True（予測年の人数を指定したとき）は「1人あたり誤差率_%」のぶれを使う（compute_trend_factor と同じ）。
 
     Returns:
         (下限_億円, 上限_億円, 方式の説明文)。年数が2年未満なら None
     """
-    err_col = "人口補正後誤差率_%" if "人口補正後誤差率_%" in bt_df.columns else "誤差率_%"
+    err_col = _error_column(bt_df, per_capita)
     errs    = bt_df[err_col].dropna()
     n       = len(errs)
     if n < 2:
@@ -216,6 +231,13 @@ def main():
                         help="トレンド補正をスキップする")
     parser.add_argument("--factor", type=float, default=None,
                         help="トレンド補正乗率を直接指定（例: 0.98）")
+    # 予測年の人数（2026-12-17追加）。既定は None にし、config の値は下で読む
+    # （default=POPULATION_RATE にすると、config に値を入れたまま --n-people を指定したとき両方が値を持つため）
+    pop_grp = parser.add_mutually_exclusive_group()
+    pop_grp.add_argument("--population-rate", type=float, default=None,
+                         help="予測年の人数 ÷ 最新年の人数（例: 0.988 で1.2%%減）。省略時は config の POPULATION_RATE")
+    pop_grp.add_argument("--n-people", type=int, default=None,
+                         help="予測年の人数（例: 97614）。05 の予測人員との比を人口の乗率にする")
     args = parser.parse_args()
 
     print(f"=== 06: {args.year}年度 トレンド・マクロ補正 ===\n")
@@ -232,6 +254,21 @@ def main():
     n_persons = len(pred_df)
 
     print(f"補正前合計: {total_before_oku:.2f} 億円 ({n_persons:,}人)\n")
+
+    # ── 人口の乗率（指定したときだけ） ─────────────────────────────────────────
+    if args.n_people is not None:
+        pop_rate  = args.n_people / n_persons
+        pop_basis = f"人数の指定（--n-people {args.n_people:,}人 ÷ 05 の予測人員 {n_persons:,}人）"
+    elif args.population_rate is not None:
+        pop_rate, pop_basis = args.population_rate, "直接指定（--population-rate）"
+    elif POPULATION_RATE is not None:
+        pop_rate, pop_basis = POPULATION_RATE, "config の POPULATION_RATE"
+    else:
+        pop_rate, pop_basis = None, None
+    use_pop = pop_rate is not None
+    if use_pop and pop_rate <= 0:
+        print(f"エラー: 人口の乗率は0より大きい値にしてください（{pop_rate}）")
+        return
 
     # 05 の伸び率の方式と、過去年検証の方式（古いファイルには列がないので auto とみなす）
     # 自動の乗率は「その方式の偏り」を打ち消す値なので、方式が一致し auto か table のときだけ掛ける
@@ -269,7 +306,7 @@ def main():
         trend_basis  = f"自動の乗率は掛けない（{reason}）"
         print(f"トレンド補正: {trend_basis}")
     else:
-        trend_factor, trend_basis = compute_trend_factor(bt_df)
+        trend_factor, trend_basis = compute_trend_factor(bt_df, per_capita=use_pop)
         print(f"トレンド補正（自動算出）: {trend_basis} → 乗率 {trend_factor:.4f}")
 
     pred_tax_after_trend = (pred_tax * trend_factor).round(0).astype(int)
@@ -277,21 +314,33 @@ def main():
     print(f"  補正後合計: {total_after_trend:.2f} 億円"
           f"  (差分: {(total_after_trend - total_before_oku):+.3f}億円)\n")
 
+    # ── 人口の乗率を掛ける（指定したときだけ） ───────────────────────────────────
+    # 指定しないときは写しをそのまま使うので、今までと同じ結果になる
+    pred_tax_after_pop = pred_tax_after_trend.copy()
+    if use_pop:
+        pred_tax_after_pop = (pred_tax_after_trend * pop_rate).round(0).astype(int)
+        print(f"人口の乗率: {pop_rate:.4f}（{pop_basis}）")
+        print(f"  人口補正後合計: {pred_tax_after_pop.sum() / 1e8:.2f} 億円"
+              f"  (予測人員 {n_persons:,}人 → {round(n_persons * pop_rate):,}人)\n")
+    total_after_pop = pred_tax_after_pop.sum() / 1e8
+
     # ── B. 税制改正マクロ補正 ─────────────────────────────────────────────────
     print("── 税制改正マクロ補正 ──")
     df_prep = pd.read_csv(PREPARED_DATA_PATH, encoding="utf-8-sig")
     n_taxable = int((pred_tax > 0).sum())   # 課税者数（非課税者は控除が増えても税額が変わらない）
+    if use_pop:
+        n_taxable = int(round(n_taxable * pop_rate))   # 人数が減れば、控除が増える人も同じ比で減る
     total_after_macro, adjustments = apply_macro_reforms(
-        total_after_trend, n_taxable, args.year, df_prep
+        total_after_pop, n_taxable, args.year, df_prep
     )
-    macro_effect = total_after_macro - total_after_trend
+    macro_effect = total_after_macro - total_after_pop
 
     # マクロ補正の効果を個人別に按分（比率補正）
-    if total_after_trend > 0 and macro_effect != 0:
-        macro_factor = total_after_macro / total_after_trend
-        pred_tax_final = (pred_tax_after_trend * macro_factor).round(0).astype(int)
+    if total_after_pop > 0 and macro_effect != 0:
+        macro_factor = total_after_macro / total_after_pop
+        pred_tax_final = (pred_tax_after_pop * macro_factor).round(0).astype(int)
     else:
-        pred_tax_final = pred_tax_after_trend.copy()
+        pred_tax_final = pred_tax_after_pop.copy()
 
     total_final = pred_tax_final.sum() / 1e8
 
@@ -300,6 +349,8 @@ def main():
     print(f"  補正前（05 出力）       : {total_before_oku:>8.2f} 億円")
     if trend_factor != 1.0:
         print(f"  トレンド補正後          : {total_after_trend:>8.2f} 億円  (× {trend_factor:.4f})")
+    if use_pop:
+        print(f"  人口補正後              : {total_after_pop:>8.2f} 億円  (× {pop_rate:.4f})")
     if adjustments:
         print(f"  税制改正マクロ補正      : {macro_effect:>+8.3f} 億円")
     print(f"  最終予測合計            : {total_final:>8.2f} 億円")
@@ -313,6 +364,7 @@ def main():
     for col in out_df.columns:
         if col.startswith("pred_tax_lower") or col.startswith("pred_tax_upper"):
             out_df[col] = (out_df[col].values * trend_factor
+                           * (pop_rate if use_pop else 1.0)
                            * (macro_factor if adjustments else 1.0)).round(0).astype(int)
 
     out_path = f"data/06out_prediction_adjusted_{args.year}.csv"
@@ -331,7 +383,7 @@ def main():
 
     yearly_ci = None
     if bt_df is not None:
-        yearly_ci = compute_yearly_ci(bt_df, total_final, CONFORMAL_COVERAGE)
+        yearly_ci = compute_yearly_ci(bt_df, total_final, CONFORMAL_COVERAGE, per_capita=use_pop)
     if yearly_ci is not None:
         ci_low, ci_high, ci_method = yearly_ci
         if not mode_match:   # 直接指定・方式の不一致: 別の方式で測ったぶれの流用なので目安
@@ -350,6 +402,12 @@ def main():
             "CI方式"            : ci_method,
         }
         print(f"  {pct}%信頼区間          : {ci_low:.2f} 〜 {ci_high:.2f} 億円（{ci_method}）")
+
+    # 補正なし（05 の予測そのまま）の区間: 補正ありと同じ方法・同じものさし（合計の誤差率）で作る（07 の fig5 で比べる）
+    # 人口の指定があっても per_capita=False（補正なしには人口の前提がないため）
+    raw_ci = compute_yearly_ci(bt_df, total_before_oku, CONFORMAL_COVERAGE) if bt_df is not None else None
+    if raw_ci is not None:
+        print(f"  補正なしの{pct}%区間    : {raw_ci[0]:.2f} 〜 {raw_ci[1]:.2f} 億円（05 の予測 {total_before_oku:.2f} 億円に同じ方法で）")
     if ref_ci is not None:
         ci_cols["参考_個人区間合計_下限_億円"] = round(ref_ci[0], 2)
         ci_cols["参考_個人区間合計_上限_億円"] = round(ref_ci[1], 2)
@@ -361,8 +419,15 @@ def main():
         "マクロ補正効果_億円": round(macro_effect, 3),
         "最終予測合計_億円" : round(total_final, 2),
         **ci_cols,
-        "予測人員"          : n_persons,
+        "予測人員"          : round(n_persons * pop_rate) if use_pop else n_persons,
     }]
+    if use_pop:   # 指定しないときは列を足さない（今までと同じ列・同じ値）
+        summary_rows[0]["人口の乗率"]      = round(pop_rate, 4)
+        summary_rows[0]["人口の乗率_根拠"] = pop_basis
+        summary_rows[0]["課税者数"]        = n_taxable   # 乗率を掛けた課税者数
+    if raw_ci is not None:   # 07 の fig5 の比較用（補正なしの区間）
+        summary_rows[0][f"補正なし_CI下限_{pct}%_億円"] = round(raw_ci[0], 2)
+        summary_rows[0][f"補正なし_CI上限_{pct}%_億円"] = round(raw_ci[1], 2)
     for adj in adjustments:
         summary_rows[0][f"macro_{adj['name']}_億円"] = adj["effect_oku"]
 

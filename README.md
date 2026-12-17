@@ -19,7 +19,7 @@
 
 ## モデルの実行結果
 
-![2026年度の税収予測](05_results/fig6_税収推移と予測_2026.png)
+![2026年度の税収予測](05_results/fig7_税収推移と予測_2026.png)
 
 | | 集計誤差率（テスト年2025） | WMAPE | 2026年度の予測 | 
 |---|---:|---:|---|
@@ -68,7 +68,7 @@
 | 04 | 学習・検証 | walk-forward で時系列に検証したあと、全年で再学習。予測後に非課税判定で0円に上書き | [04_model_train](03_notebooks/04_model_train.ipynb)：「ウォークフォワード検証の実行」「テストデータでの精度（2025年・学習に使っていない年）」「特徴量重要度の可視化」 |
 | 05 | 翌年度予測 | 直近年の所得を伸び率で外挿して予測。同じ手順で過去4年も予測し、誤差を検証（過去年検証） | [05_predict_2026](03_notebooks/05_predict_2026.ipynb)：「伸び率の決め方」「結果サマリーの表示」「過去年検証（06 のトレンド補正の根拠）」 |
 | 06 | 集計補正 | 過去年検証の平均の誤差で補正し、年ごとのぶれから95%信頼区間を算出 | [06_trend_correction](03_notebooks/06_trend_correction.ipynb)：「結果サマリーの表示」 |
-| 07 | 可視化 | 予測結果・評価指標のグラフ7枚（[05_results/](05_results/)） | [07_visualize](03_notebooks/07_visualize.ipynb)：Fig4 最終予測サマリー・Fig6 税収時系列グラフ・Fig7 ウォークフォワード検証レポート |
+| 07 | 可視化 | 予測結果・評価指標のグラフ8枚（[05_results/](05_results/)） | [07_visualize](03_notebooks/07_visualize.ipynb)：Fig4 最終予測サマリー・Fig5 補正あり・なしの比較・Fig7 税収時系列グラフ・Fig8 ウォークフォワード検証レポート |
 | 共通 | 税法のルール | 法律で決まる値は年度別の表に、期間限定の補正はルールの一覧に分ける | [tax_reform.py](02_src_py/tax_reform.py)：冒頭の年度別の表と、末尾の `REFORMS` |
 
 実行に使うスクリプトの本体は [02_src_py/](02_src_py/)（ノートブックと同じ処理）。設定は [config.py](02_src_py/config.py) に集約している。
@@ -256,7 +256,7 @@ TRAIN は2020〜2025年の in-sample（最終モデル）、TEST はウォーク
 │
 ├── 04_datacheck/                 # 02_datacheck.py の出力（EDA図。fig0〜fig8）
 │
-├── 05_results/                   # 07_visualize.py の出力（最終レポート図。fig1〜fig7）
+├── 05_results/                   # 07_visualize.py の出力（最終レポート図。fig1〜fig8）
 │
 ├── data/                         # 【非公開】入力・中間・予測結果のCSV（フォルダごと .gitignore 対象）。実データ運用時もこのフォルダを使う
 │   ├── 01out_individual_raw.csv        # 入力データ（実データ or ダミー）← 01 の出力
@@ -301,7 +301,8 @@ TRAIN は2020〜2025年の in-sample（最終モデル）、TEST はウォーク
 | | `--wage-rate`・`--pension-rate` | 給与・年金の伸び率を直接指定 |
 | | `--no-backtest` | 過去年検証を省略（約30秒短縮） |
 | `06_trend_correction.py` | `--no-trend` | トレンド補正をしない |
-| | `--factor` | 補正の乗率を直接指定（例: 人口の減少を反映） |
+| | `--factor` | トレンド補正の乗率を直接指定 |
+| | `--population-rate`・`--n-people` | 予測年の人数を、最新年に対する比か人数で指定（人口の増減の反映。同時には指定できない） |
 
 - `year` は特徴量に含めない（木モデルは学習範囲外の年を外挿できないため）。予測年の所得の伸びは`05`の外挿で与える。
 - `06`の合計の95%信頼区間は、過去年検証の年ごとのぶれから t 分布で作る（4年分のため広め）。個人別CSVの個人ごとの区間の合計とは一致しない。
@@ -432,7 +433,7 @@ FEATURE_COLS = RAW_FEATURE_COLS + GENERATED_FEATURE_COLS
 
 | やりたいこと | 設定 |
 |---|---|
-| 予測年の人口の増減を反映する | `06 --factor 0.988`（テスト年より1.2%減る想定）。指定すると自動のトレンド補正は使わない |
+| 予測年の人口の増減を反映する | `06 --population-rate 0.988`（最新年より1.2%減る想定）か `06 --n-people 97614`。`config.py`の`POPULATION_RATE`でも指定できる（既定`None`＝最新年と同じ人数）。トレンド補正と一緒に掛かる。指定すると、トレンド補正と区間は過去年検証の1人あたり誤差率で計算するため、`1.0`の指定と「指定なし」は結果が違う |
 | 検証モードの既定を変える | `config.py`の`VALIDATION_MODE`（既定`"standard"`。このREADMEの結果は`--retrain-all`） |
 | ダミーデータの規模を変える | `N_PER_YEAR`（1年あたりの人数）、`TURNOVER_RATE`（毎年の入れ替わり率） |
 | ダミーデータを自治体の実態に近づける | `AGE_WEIGHTS`（年齢構成）、`GENDER_RATIO`（男女比）、`POPULATION_GROWTH_RATES`（年別の人口倍率） |

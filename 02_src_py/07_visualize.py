@@ -11,9 +11,10 @@
   2. 個人税額の誤差分布（ヒストグラム）  ← 04 の 04out_val_result.csv
   3. 予測税額の年齢区分別内訳（棒グラフ）← 05 の 05out_prediction_YYYY.csv
   4. 最終予測サマリー（補正前後の比較）  ← 05/06 の summary CSV
-  5. 評価指標ダッシュボード（テーブル + 年度別誤差率）← 04 の val/yearly CSV
-  6. 税収時系列グラフ（実績の推移＋予測年の見込み額）← 04 の 04out_yearly_result.csv、05/06 の summary CSV
-  7. ウォークフォワード検証レポート      ← 04 の 04out_walkforward_result.csv
+  5. 補正あり・なしの比較（05 の予測そのままと 06 の最終予測の区間を並べる）← 06 の summary CSV
+  6. 評価指標ダッシュボード（テーブル + 年度別誤差率）← 04 の val/yearly CSV
+  7. 税収時系列グラフ（実績の推移＋予測年の見込み額）← 04 の 04out_yearly_result.csv、05/06 の summary CSV
+  8. ウォークフォワード検証レポート      ← 04 の 04out_walkforward_result.csv
 
 【使い方】
   ※ 02_src_py/ の中で実行する例。プロジェクトルートからは uv run python 02_src_py/07_visualize.py でも実行できる。
@@ -57,6 +58,18 @@ AGE_ORDER = [
 ]
 
 
+def _save_fig(filename: str, show: bool, rect: list | None = None) -> None:
+    """図を整えて 05_results/ に保存し、show のときだけ画面にも出して閉じる（全図で共通。2026-12-17追加）
+    rect: tight_layout で使う範囲。上にタイトル（suptitle）の余白を残したい図だけ渡す（fig8）"""
+    plt.tight_layout(rect=rect)   # rect=None は引数なしと同じ動き
+    path = os.path.join(RESULTS_DIR, filename)
+    plt.savefig(path, dpi=150)
+    print(f"  → {path}")
+    if show:
+        plt.show()
+    plt.close()
+
+
 def fig1_yearly_accuracy(yearly_df: pd.DataFrame, show: bool):
     """年度別合算精度: 実測 vs 予測 折れ線グラフ"""
     fig, ax = plt.subplots(figsize=(9, 5))
@@ -80,13 +93,7 @@ def fig1_yearly_accuracy(yearly_df: pd.DataFrame, show: bool):
     ax.set_title("年度別合算精度: 実測 vs 予測")
     ax.legend()
     ax.grid(axis="y", alpha=0.4)
-    plt.tight_layout()
-    path = os.path.join(RESULTS_DIR, "fig1_年度別_実測と予測.png")
-    plt.savefig(path, dpi=150)
-    print(f"  → {path}")
-    if show:
-        plt.show()
-    plt.close()
+    _save_fig("fig1_年度別_実測と予測.png", show)
 
 
 def fig2_error_distribution(val_df: pd.DataFrame, show: bool):
@@ -121,13 +128,7 @@ def fig2_error_distribution(val_df: pd.DataFrame, show: bool):
              bbox=dict(boxstyle="round,pad=0.3", facecolor="wheat", alpha=0.8))
     ax2.grid(axis="y", alpha=0.4)
 
-    plt.tight_layout()
-    path = os.path.join(RESULTS_DIR, "fig2_予測誤差の分布.png")
-    plt.savefig(path, dpi=150)
-    print(f"  → {path}")
-    if show:
-        plt.show()
-    plt.close()
+    _save_fig("fig2_予測誤差の分布.png", show)
 
 
 def fig3_age_breakdown(pred_df: pd.DataFrame, year: int, show: bool):
@@ -163,55 +164,79 @@ def fig3_age_breakdown(pred_df: pd.DataFrame, year: int, show: bool):
     ax2.grid(axis="y", alpha=0.4)
     ax2.tick_params(axis="x", labelrotation=45, labelsize=9)
 
-    plt.tight_layout()
-    path = os.path.join(RESULTS_DIR, f"fig3_年齢区分別_税額と人員_{year}.png")
-    plt.savefig(path, dpi=150)
-    print(f"  → {path}")
-    if show:
-        plt.show()
-    plt.close()
+    _save_fig(f"fig3_年齢区分別_税額と人員_{year}.png", show)
+
+
+def _load_06_summary(year: int, s05: pd.Series) -> pd.Series | None:
+    """06 のサマリーを読む（なければ None）。
+    06 の補正前合計が 05 の予測合計と違えば、06 が古い（05 のあとに実行し直していない）ので警告する。"""
+    adj_path = f"data/06out_prediction_adjusted_summary_{year}.csv"
+    if not os.path.exists(adj_path):
+        return None
+    a = pd.read_csv(adj_path, encoding="utf-8-sig").iloc[0]
+    if "補正前合計_億円" in a.index and "予測合計_億円" in s05.index:
+        before06, pred05 = float(a["補正前合計_億円"]), float(s05["予測合計_億円"])
+        if abs(before06 - pred05) > 0.005:   # どちらも小数2桁で保存しているので、丸めの差は 0.005 未満
+            print(f"  ⚠ 06 の補正前合計（{before06:.2f}億円）が 05 の予測合計（{pred05:.2f}億円）と違う。"
+                  f"05 のあとに 06 を実行し直してください（このまま描くと 06 の古い値が混ざる）")
+    return a
+
+
+def _final_prediction(s: pd.Series, a: pd.Series | None) -> tuple[float, float, float, float, bool]:
+    """予測年の中心・95%区間の下限・上限・前年比（%）と、06 の値を使ったかを返す（fig4・fig7 で共通。2026-12-17追加）
+    06 のサマリーに最終予測があれば 06（補正後）の値、なければ 05 の値を使う。"""
+    central  = float(s["予測合計_億円"])
+    ci_low   = float(s["CI下限_95%_億円"])
+    ci_high  = float(s["CI上限_95%_億円"])
+    pct_chg  = float(s["前年比率_%"])
+    adjusted = False
+    if a is not None and "最終予測合計_億円" in a.index:
+        prev_act = float(s["前年実績_億円"])
+        central  = float(a["最終予測合計_億円"])
+        pct_chg  = (central - prev_act) / prev_act * 100
+        adjusted = True
+        if "CI下限_95%_億円" in a.index:   # 06 の合計の区間（過去年検証のぶれ）
+            ci_low  = float(a["CI下限_95%_億円"])
+            ci_high = float(a["CI上限_95%_億円"])
+    return central, ci_low, ci_high, pct_chg, adjusted
 
 
 def fig4_prediction_summary(year: int, show: bool):
     """予測サマリー: 信頼区間つき予測値の図示（上段）+ 数値テーブル（下段）"""
     sum_path = f"data/05out_prediction_summary_{year}.csv"
-    adj_path = f"data/06out_prediction_adjusted_summary_{year}.csv"
 
     if not os.path.exists(sum_path):
         print("  summary CSV なし → fig4 スキップ")
         return
 
-    s        = pd.read_csv(sum_path, encoding="utf-8-sig").iloc[0]
-    central  = float(s["予測合計_億円"])
-    ci_low   = float(s["CI下限_95%_億円"])
-    ci_high  = float(s["CI上限_95%_億円"])
-    prev_act = float(s["前年実績_億円"])
-    pct_chg  = float(s["前年比率_%"])
-    n_people = int(s["予測人員"])
+    s         = pd.read_csv(sum_path, encoding="utf-8-sig").iloc[0]
+    prev_act  = float(s["前年実績_億円"])
+    n_people  = int(s["予測人員"])
     n_taxable = int(s["課税者数"]) if "課税者数" in s.index else None  # 2026-09-09追加
+    pre_central = float(s["予測合計_億円"])   # 05 の予測（06 補正前）。表に参考として残す
+    pop_rate    = None      # 06 で予測年の人数を指定したときの人口の乗率
 
     # 06 のサマリーがあれば、中央値・信頼区間・前年比を 06（補正後）の値にそろえる
-    pre_central = central   # 05 の予測（06 補正前）。表に参考として残す
-    adjusted    = False
-    if os.path.exists(adj_path):
-        a = pd.read_csv(adj_path, encoding="utf-8-sig").iloc[0]
-        if "最終予測合計_億円" in a.index:
-            central  = float(a["最終予測合計_億円"])
-            pct_chg  = (central - prev_act) / prev_act * 100
-            adjusted = True
-            if "CI下限_95%_億円" in a.index:   # 06 が個人別の補正後の区間を合計したもの
-                ci_low  = float(a["CI下限_95%_億円"])
-                ci_high = float(a["CI上限_95%_億円"])
+    a = _load_06_summary(year, s)
+    central, ci_low, ci_high, pct_chg, adjusted = _final_prediction(s, a)
+    if a is not None:
+        # 予測年の人数を指定したとき、06 は乗率を掛けた人数を書く（指定しないときは 05 と同じ値）
+        if "予測人員" in a.index:
+            n_people = int(a["予測人員"])
+        if "課税者数" in a.index:
+            n_taxable = int(a["課税者数"])
+        pop_rate = float(a["人口の乗率"]) if "人口の乗率" in a.index else None
 
     fig, (ax_main, ax_tbl) = plt.subplots(
-        2, 1, figsize=(11, 7),
-        gridspec_kw={"height_ratios": [2, 1]},
+        2, 1, figsize=(11, 9),
+        gridspec_kw={"height_ratios": [2, 1.6]},
     )
 
     # ── 上段: 信頼区間の可視化 ──────────────────────────────────────────────────
     span  = ci_high - ci_low
-    x_min = ci_low  - span * 0.65
-    x_max = ci_high + span * 0.65
+    # 前年実績が区間から離れていても枠に入るよう、前年実績の外側にも余白をとる（2026-12-17変更）
+    x_min = min(ci_low  - span * 0.65, prev_act - span * 0.25)
+    x_max = max(ci_high + span * 0.65, prev_act + span * 0.25)
     y0    = 0.0
 
     # CI 帯
@@ -229,11 +254,12 @@ def fig4_prediction_summary(year: int, show: bool):
                          ha="center", va="top", fontsize=10, color="steelblue",
                          arrowprops=dict(arrowstyle="-", color="steelblue", lw=1.0))
 
-    # 前年実績（丸マーカー + 上向きラベル、左寄りにオフセット）
+    # 前年実績（丸マーカー + 上向きラベル）。ラベルは枠の内側（予測中央値の側）へずらし、枠からはみ出さないようにする（2026-12-17変更）
     ax_main.plot(prev_act, y0, "o", color="dimgray", markersize=13, zorder=4)
+    inward = 1 if prev_act <= central else -1
     ax_main.annotate(f"前年実績\n{prev_act:.2f} 億円",
                      xy=(prev_act, y0),
-                     xytext=(prev_act - span * 0.30, y0 + 0.45),
+                     xytext=(prev_act + inward * span * 0.10, y0 + 0.45),
                      ha="center", va="bottom", fontsize=10, color="dimgray",
                      arrowprops=dict(arrowstyle="-", color="dimgray", lw=1.0))
 
@@ -265,14 +291,31 @@ def fig4_prediction_summary(year: int, show: bool):
         ["高い見積もり（上限）", f"{ci_high:.2f} 億円",  "95%信頼区間の上限"],
         ["予測人員",            f"{n_people:,} 人",     f"{year}年度 推計"],
     ]
+    if pop_rate is not None:   # 06 で予測年の人数を指定したとき
+        table_data.append(["人口の乗率", f"× {pop_rate:.4f}", "06 で指定（予測人員は乗率を掛けた人数）"])
     if n_taxable is not None:  # 2026-09-09追加: 非課税者を除いた課税者数
         table_data.append(["うち課税者数（非課税除く）", f"{n_taxable:,} 人", f"{year}年度 推計"])
+    # 前提の行（区間が「前提が正しいとき」の幅であることを示す。2026-12-17追加）
+    if "給与の伸び率_%" in s.index:
+        table_data.append([
+            "伸び率",
+            f"給与 {float(s['給与の伸び率_%']):+.2f}%・年金 {float(s['年金の伸び率_%']):+.2f}%",
+            f"方式 {s.get('伸び率の方式', 'auto')}（給与: {s.get('給与の伸び率の出所', '-')}・年金: {s.get('年金の伸び率の出所', '-')}）",
+        ])
+    if a is not None and "トレンド補正乗率" in a.index:
+        table_data.append(["トレンド補正", f"× {float(a['トレンド補正乗率']):.4f}", str(a.get("トレンド補正_根拠", ""))])
+    if a is not None and "CI方式" in a.index:
+        ci_m  = str(a["CI方式"])
+        label = "過去年検証のぶれ" if ci_m.startswith("過去年検証") else "個人区間の合計"
+        note  = "前提（伸び率・人口）が正しいときの幅" + ("（別方式のぶれの流用・目安）" if "目安" in ci_m else "")
+        table_data.append(["区間の方式", label, note])
     if adjusted:   # 06 の補正前の値（05 の予測）を参考として残す
         table_data.insert(4, ["参考: 05の予測（06補正前）", f"{pre_central:.2f} 億円", "06 のトレンド・税制改正補正の前"])
 
     tbl = ax_tbl.table(
         cellText=table_data,
         colLabels=["項目", "値", "備考"],
+        colWidths=[0.24, 0.24, 0.52],   # 備考にトレンド補正の根拠（約40文字）が入るため広げる
         cellLoc="center",
         loc="center",
     )
@@ -285,16 +328,113 @@ def fig4_prediction_summary(year: int, show: bool):
     for j in range(3):  # 予測中央値行をハイライト（ヘッダー=0, 前年=1, 下限=2, 中央=3）
         tbl[(3, j)].set_facecolor("#ddeeff")
 
-    plt.tight_layout()
-    path = os.path.join(RESULTS_DIR, f"fig4_予測結果サマリー_{year}.png")
-    plt.savefig(path, dpi=150)
-    print(f"  → {path}")
-    if show:
-        plt.show()
-    plt.close()
+    _save_fig(f"fig4_予測結果サマリー_{year}.png", show)
 
 
-def fig5_metrics_dashboard(val_df: pd.DataFrame, yearly_df: pd.DataFrame, show: bool):
+def fig5_correction_comparison(year: int, show: bool):
+    """補正あり・なしの比較: 05 の予測そのまま（補正なし）と 06 の最終予測（補正あり）の区間を並べる（2026-12-17追加）
+    どちらの区間も 06 が同じ方法（過去年検証の合計の誤差率のぶれ）で作ったもの。"""
+    sum_path = f"data/05out_prediction_summary_{year}.csv"
+    if not os.path.exists(sum_path):
+        print("  summary CSV なし → fig5 スキップ")
+        return
+    s = pd.read_csv(sum_path, encoding="utf-8-sig").iloc[0]
+    a = _load_06_summary(year, s)
+    need = ["補正前合計_億円", "補正なし_CI下限_95%_億円", "補正なし_CI上限_95%_億円",
+            "最終予測合計_億円", "CI下限_95%_億円", "CI上限_95%_億円"]
+    if a is None or any(c not in a.index for c in need):
+        print("  06 のサマリーに補正なしの区間がない → fig5 スキップ（06 を実行し直すこと）")
+        return
+
+    prev_act = float(s["前年実績_億円"])
+    c0, lo0, hi0 = float(a["補正前合計_億円"]), float(a["補正なし_CI下限_95%_億円"]), float(a["補正なし_CI上限_95%_億円"])
+    c1, lo1, hi1 = float(a["最終予測合計_億円"]), float(a["CI下限_95%_億円"]), float(a["CI上限_95%_億円"])
+    rows = [   # (y, ラベル, 中央, 下限, 上限, 色)
+        (1.0, "補正なし\n（05 の予測）",     c0, lo0, hi0, "gray"),
+        (0.0, "補正あり\n（06 の最終予測）", c1, lo1, hi1, "steelblue"),
+    ]
+
+    fig, (ax_main, ax_tbl) = plt.subplots(
+        2, 1, figsize=(11, 8.5),
+        gridspec_kw={"height_ratios": [1.3, 1.5]},
+    )
+
+    # ── 上段: 2本の区間 ─────────────────────────────────────────────────────────
+    x_lo   = min(lo0, lo1, prev_act)
+    x_hi   = max(hi0, hi1, prev_act)
+    pad    = (x_hi - x_lo) * 0.12
+    for y, _, c, lo, hi, color in rows:
+        ax_main.fill_betweenx([y - 0.12, y + 0.12], lo, hi, color=color, alpha=0.18)
+        ax_main.hlines(y, lo, hi, colors=color, linewidth=3.5, zorder=3)
+        ax_main.plot([lo, hi], [y, y], "|", color=color, markersize=20, markeredgewidth=2.5, zorder=4)
+        ax_main.plot(c, y, "D", color=color, markersize=12, zorder=5)
+        ax_main.annotate(f"{c:.2f} 億円", xy=(c, y), xytext=(c, y + 0.22),
+                         ha="center", va="bottom", fontsize=11, fontweight="bold", color=color)
+        for xv in (lo, hi):
+            ax_main.annotate(f"{xv:.2f}", xy=(xv, y), xytext=(xv, y - 0.22),
+                             ha="center", va="top", fontsize=9, color=color)
+
+    # 前年実績は縦の点線。ラベルは枠の内側（線の右）に置き、枠と重ならないようにする
+    ax_main.axvline(prev_act, color="dimgray", linestyle="--", linewidth=1.2, zorder=2)
+    ax_main.text(prev_act, 1.55, f" 前年実績 {prev_act:.2f} 億円", ha="left", va="center",
+                 fontsize=9, color="dimgray")
+
+    ax_main.set_xlim(x_lo - pad, x_hi + pad)
+    ax_main.set_ylim(-0.6, 1.75)
+    ax_main.set_yticks([y for y, *_ in rows])
+    ax_main.set_yticklabels([label for _, label, *_ in rows], fontsize=10)
+    ax_main.set_xlabel("課税合計（億円）", fontsize=11)
+    ax_main.set_title(f"{year}年度 補正あり・なしの予測と95%区間の比較", fontsize=13, fontweight="bold")
+    ax_main.xaxis.set_major_formatter(mticker.FuncFormatter(lambda x, _: f"{x:.0f}億"))
+    ax_main.grid(axis="x", alpha=0.4)
+
+    # ── 下段: 表 ─────────────────────────────────────────────────────────────
+    ax_tbl.axis("off")
+    width0, width1 = hi0 - lo0, hi1 - lo1
+    applied = [f"トレンド ×{float(a['トレンド補正乗率']):.4f}"] if "トレンド補正乗率" in a.index else []
+    if "人口の乗率" in a.index:
+        applied.append(f"人口 ×{float(a['人口の乗率']):.4f}")
+    macro = float(a["マクロ補正効果_億円"]) if "マクロ補正効果_億円" in a.index else 0.0
+    if macro != 0:
+        applied.append(f"税制改正 {macro:+.3f}億円")
+    overlap = min(hi0, hi1) - max(lo0, lo1)
+    overlap_txt = f"重なる（{overlap:.2f} 億円分）" if overlap > 0 else "重ならない"
+    table_data = [
+        ["予測中央値",     f"{c0:.2f} 億円",  f"{c1:.2f} 億円",  f"{c1 - c0:+.2f} 億円（{(c1 / c0 - 1) * 100:+.2f}%）"],
+        ["95%区間の下限", f"{lo0:.2f} 億円", f"{lo1:.2f} 億円", f"{lo1 - lo0:+.2f} 億円"],
+        ["95%区間の上限", f"{hi0:.2f} 億円", f"{hi1:.2f} 億円", f"{hi1 - hi0:+.2f} 億円"],
+        ["区間の幅",       f"{width0:.2f} 億円（±{width0 / 2 / c0 * 100:.2f}%）",
+                           f"{width1:.2f} 億円（±{width1 / 2 / c1 * 100:.2f}%）", f"{width1 - width0:+.2f} 億円"],
+        ["前年比",         f"{(c0 / prev_act - 1) * 100:+.2f}%", f"{(c1 / prev_act - 1) * 100:+.2f}%", "—"],
+        ["掛けた補正",     "なし", "・".join(applied) if applied else "なし", "—"],
+        ["区間の重なり",   "—", "—", overlap_txt],
+    ]
+    tbl = ax_tbl.table(
+        cellText=table_data,
+        colLabels=["項目", "補正なし（05）", "補正あり（06）", "差（あり − なし）"],
+        colWidths=[0.16, 0.26, 0.30, 0.28],
+        cellLoc="center",
+        loc="upper center",
+    )
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(10)
+    tbl.scale(1.0, 1.8)
+    for j in range(4):
+        tbl[(0, j)].set_facecolor("#2c5f8a")
+        tbl[(0, j)].set_text_props(color="white", fontweight="bold")
+    for j in range(4):  # 予測中央値の行をハイライト
+        tbl[(1, j)].set_facecolor("#ddeeff")
+
+    ax_tbl.text(0.0, 0.02,
+                "※ 区間はどちらも、06 が過去年検証の年ごとのぶれから同じ方法で作った、前提（伸び率・人口・補正）が正しいときの幅\n"
+                "　（補正ありで人数を指定したときは 1人あたり誤差率、それ以外は合計の誤差率のぶれ）。\n"
+                "※ 補正なしの区間は、過去年検証の平均の偏りを打ち消していないため少しずれる。区間が重ならなくても、どちらが正しいかは示さない。",
+                transform=ax_tbl.transAxes, fontsize=8.5, color="dimgray", va="bottom")
+
+    _save_fig(f"fig5_補正の有無の比較_{year}.png", show)
+
+
+def fig6_metrics_dashboard(val_df: pd.DataFrame, yearly_df: pd.DataFrame, show: bool):
     """評価指標ダッシュボード: テスト年の指標テーブル + 年度別誤差率棒グラフ"""
     # テスト年を特定
     test_mask = yearly_df["is_test"] if "is_test" in yearly_df.columns else pd.Series([False] * len(yearly_df))
@@ -367,40 +507,20 @@ def fig5_metrics_dashboard(val_df: pd.DataFrame, yearly_df: pd.DataFrame, show: 
         Patch(facecolor="coral",     alpha=0.85, label="テスト年"),
     ])
 
-    plt.tight_layout()
-    path = os.path.join(RESULTS_DIR, "fig5_評価指標.png")
-    plt.savefig(path, dpi=150)
-    print(f"  → {path}")
-    if show:
-        plt.show()
-    plt.close()
+    _save_fig("fig6_評価指標.png", show)
 
 
-def fig6_tax_timeseries(yearly_df: pd.DataFrame, year: int, show: bool):
+def fig7_tax_timeseries(yearly_df: pd.DataFrame, year: int, show: bool):
     """税収時系列グラフ: 2020〜前年の実績 + 予測年の予測値（95%信頼区間つき）"""
     sum_path = f"data/05out_prediction_summary_{year}.csv"
-    adj_path = f"data/06out_prediction_adjusted_summary_{year}.csv"
 
     if not os.path.exists(sum_path):
-        print("  summary CSV なし → fig6 スキップ")
+        print("  summary CSV なし → fig7 スキップ")
         return
 
-    s         = pd.read_csv(sum_path, encoding="utf-8-sig").iloc[0]
-    pred_val  = float(s["予測合計_億円"])
-    ci_low    = float(s["CI下限_95%_億円"])
-    ci_high   = float(s["CI上限_95%_億円"])
-    pct_chg   = float(s["前年比率_%"])
-
+    s = pd.read_csv(sum_path, encoding="utf-8-sig").iloc[0]
     # 06 のサマリーがあれば、予測値・信頼区間・前年比を 06（補正後）の値にそろえる
-    if os.path.exists(adj_path):
-        a = pd.read_csv(adj_path, encoding="utf-8-sig").iloc[0]
-        if "最終予測合計_億円" in a.index:
-            prev_act = float(s["前年実績_億円"])
-            pred_val = float(a["最終予測合計_億円"])
-            pct_chg  = (pred_val - prev_act) / prev_act * 100
-            if "CI下限_95%_億円" in a.index:
-                ci_low  = float(a["CI下限_95%_億円"])
-                ci_high = float(a["CI上限_95%_億円"])
+    pred_val, ci_low, ci_high, pct_chg, _ = _final_prediction(s, _load_06_summary(year, s))
 
     # 実績系列（04out_yearly_result.csv の actual_oku）
     hist_years = yearly_df["年度"].tolist()
@@ -465,20 +585,13 @@ def fig6_tax_timeseries(yearly_df: pd.DataFrame, year: int, show: bool):
     ax.yaxis.set_major_formatter(mticker.FuncFormatter(lambda x, _: f"{x:.1f}億"))
     ax.legend(fontsize=10)
     ax.grid(axis="y", alpha=0.4)
-    plt.tight_layout()
-
-    path = os.path.join(RESULTS_DIR, f"fig6_税収推移と予測_{year}.png")
-    plt.savefig(path, dpi=150)
-    print(f"  → {path}")
-    if show:
-        plt.show()
-    plt.close()
+    _save_fig(f"fig7_税収推移と予測_{year}.png", show)
 
 
-def fig7_walkforward_report(yearly_df: pd.DataFrame, val_df: pd.DataFrame | None, show: bool):
+def fig8_walkforward_report(yearly_df: pd.DataFrame, val_df: pd.DataFrame | None, show: bool):
     """ウォークフォワード検証レポート: フォールド別精度テーブル + 誤差率棒グラフ"""
     if not os.path.exists(WF_PATH):
-        print(f"  {WF_PATH} なし → Fig7 スキップ")
+        print(f"  {WF_PATH} なし → Fig8 スキップ")
         print("  ヒント: python 04_model_train.py --walkforward または --retrain-all で生成")
         return
 
@@ -603,13 +716,7 @@ def fig7_walkforward_report(yearly_df: pd.DataFrame, val_df: pd.DataFrame | None
     ], fontsize=8)
     ax2.grid(axis="y", alpha=0.4)
 
-    plt.tight_layout(rect=[0, 0.0, 1, 0.95])
-    path = os.path.join(RESULTS_DIR, "fig7_時系列検証_フォールド別精度.png")
-    plt.savefig(path, dpi=150)
-    print(f"  → {path}")
-    if show:
-        plt.show()
-    plt.close()
+    _save_fig("fig8_時系列検証_フォールド別精度.png", show, rect=[0, 0.0, 1, 0.95])
 
 
 def main():
@@ -652,20 +759,23 @@ def main():
     print(f"Fig4: 補正前後比較（{args.year}年）")
     fig4_prediction_summary(args.year, show)
 
+    print(f"Fig5: 補正あり・なしの比較（{args.year}年）")
+    fig5_correction_comparison(args.year, show)
+
     if val_df is not None and yearly_df is not None:
-        print("Fig5: 評価指標ダッシュボード")
-        fig5_metrics_dashboard(val_df, yearly_df, show)
+        print("Fig6: 評価指標ダッシュボード")
+        fig6_metrics_dashboard(val_df, yearly_df, show)
     else:
-        print("  04out_val_result.csv / 04out_yearly_result.csv なし → Fig5 スキップ")
+        print("  04out_val_result.csv / 04out_yearly_result.csv なし → Fig6 スキップ")
 
     if yearly_df is not None:
-        print(f"Fig6: 税収時系列グラフ（〜{args.year}年）")
-        fig6_tax_timeseries(yearly_df, args.year, show)
+        print(f"Fig7: 税収時系列グラフ（〜{args.year}年）")
+        fig7_tax_timeseries(yearly_df, args.year, show)
     else:
-        print(f"  {YEARLY_PATH} なし → Fig6 スキップ")
+        print(f"  {YEARLY_PATH} なし → Fig7 スキップ")
 
-    print("Fig7: ウォークフォワード検証レポート")
-    fig7_walkforward_report(yearly_df, val_df, show)
+    print("Fig8: ウォークフォワード検証レポート")
+    fig8_walkforward_report(yearly_df, val_df, show)
 
     print(f"\n全グラフを {RESULTS_DIR}/ に保存しました。")
 

@@ -3,7 +3,8 @@
 ==================
 個人住民税予測モデル - Step5: 翌年度予測（デフォルト: 2026年）
 
-04_model_train.py で保存したモデルを使い、翌年の個人別住民税額を予測する。
+04_model_train.py が保存した設定（models/04out_model_config.json の特徴量・パラメータ・学習年）を使い、
+全年度で学習し直して翌年の個人別住民税額を予測する（04 のモデルのファイルは読まない）。
 実データがない場合は直近年をベースに給与・所得トレンドを外挿して推計する。
 tax_reform.py の REFORMS（feature_correction）を適用して税制改正を特徴量に反映する。
 
@@ -26,7 +27,6 @@ tax_reform.py の REFORMS（feature_correction）を適用して税制改正を�
 
 【import】
   data/03out_individual_prepared.csv  ← 03 の出力
-  models/04out_lgbm_model.txt               ← 04 の出力
   models/04out_model_config.json            ← 04 の出力
   config.py                           ← モデル設定（特徴量・パラメータ・学習年・テスト年）
   tax_reform.py（REFORMS）               ← 税制改正の補正ルール
@@ -56,12 +56,12 @@ if os.path.basename(os.getcwd()) == "02_src_py":
 
 from tax_reform import (
     load_reforms, apply_reforms, print_reform_summary,
-    compute_salary_income, compute_basic_deduction,
+    compute_salary_income, compute_pension_income, compute_basic_deduction,
     estimate_furusato_resident_deduction,
     get_min_tax, get_housing_credit_upper, non_taxable_flag_from_df,
 )
 from config import (
-    PREPARED_DATA_PATH, MODEL_PATH, MODEL_CONFIG_PATH,
+    PREPARED_DATA_PATH, MODEL_CONFIG_PATH,
     PREDICT_YEAR, FEATURE_COLS, TARGET_COL,
     FURUSATO_PARAMS, HOUSING_PARAMS, CONFORMAL_COVERAGE,
     WAGE_RATE_OVERRIDE, WAGE_RATE_DELTA, LGBM_PARAMS, ALL_INCOME_COLS,
@@ -74,6 +74,23 @@ def load_model_config(path: str) -> dict:
     with open(path, encoding="utf-8") as f:
         config = json.load(f)
     return config
+
+
+# ─── 学習と予測（本番・信頼区間・過去年検証で共通） ──────────────────────────────
+def _fit_lgbm(train_df: pd.DataFrame, feature_cols: list, lgbm_params: dict) -> lgb.LGBMRegressor:
+    """欠損を 0 で埋めた特徴量で LightGBM を学習する（予測の _predict_tax と同じ埋め方。2026-12-17追加）"""
+    model = lgb.LGBMRegressor(**lgbm_params)
+    model.fit(
+        train_df[feature_cols].fillna(0).values,
+        train_df[TARGET_COL].values,
+        callbacks=[lgb.log_evaluation(period=-1)],
+    )
+    return model
+
+
+def _predict_tax(model: lgb.LGBMRegressor, df: pd.DataFrame, feature_cols: list, min_tax: int) -> np.ndarray:
+    """欠損を 0 で埋めて予測し、均等割を下限にそろえる（丸めない値を返す。非課税の0円はここでは掛けない。2026-12-17追加）"""
+    return np.maximum(model.predict(df[feature_cols].fillna(0).values), min_tax)
 
 
 # ─── 住宅ローン控除 翌年推計 ──────────────────────────────────────────────────
@@ -110,16 +127,8 @@ def compute_conformal_interval(
     df_train     = df_corrected[df_corrected["年度"].isin(config["train_years"])].copy()
     df_test      = df_corrected[df_corrected["年度"] == config["test_year"]].copy()
 
-    model_c = lgb.LGBMRegressor(**config["lgbm_params"])
-    model_c.fit(
-        df_train[feature_cols].fillna(0).values,
-        df_train[TARGET_COL].values,
-        callbacks=[lgb.log_evaluation(period=-1)],
-    )
-    pred_calib = np.maximum(
-        model_c.predict(df_test[feature_cols].fillna(0).values),
-        get_min_tax(config["test_year"]),
-    )
+    model_c    = _fit_lgbm(df_train, feature_cols, config["lgbm_params"])
+    pred_calib = _predict_tax(model_c, df_test, feature_cols, get_min_tax(config["test_year"]))
     actual_calib = df_prep[df_prep["年度"] == config["test_year"]][TARGET_COL].values
     scores = np.abs(actual_calib - pred_calib)
     q      = float(np.quantile(scores, coverage))
@@ -233,7 +242,6 @@ def estimate_next_year(
             noise = rng.normal(1.0, 0.02, size=len(next_df))
             next_df[col] = (next_df[col] * (1 + rate) * noise).clip(0).round(0).astype(int)
     if "雑収入_公的年金等" in next_df.columns:
-        from tax_reform import compute_pension_income
         next_df["雑所得_公的年金等"] = compute_pension_income(
             next_df["雑収入_公的年金等"].values, next_df["年齢"].values
         ).round(0).astype(int)
@@ -320,14 +328,13 @@ def run_forecast_backtest(
     for t in [y for y in years if len([p for p in years if p < y]) >= min_train]:
         hist = df_prep[df_prep["年度"] < t].copy()
         tr   = apply_reforms(hist.copy(), load_reforms(target_year=t - 1, reform_type="label_correction"))
-        m    = lgb.LGBMRegressor(**lgbm_params)
-        m.fit(tr[feature_cols].values, tr[TARGET_COL].values, callbacks=[lgb.log_evaluation(period=-1)])
+        m    = _fit_lgbm(tr, feature_cols, lgbm_params)
 
         # estimate_next_year() と補正ルールの途中経過は、4年分だと長いので表示しない
         with contextlib.redirect_stdout(io.StringIO()):
             nx = estimate_next_year(hist, t, decide_growth_rates(hist, t, growth_source))
             nx = apply_reforms(nx, load_reforms(target_year=t, reform_type="feature_correction"))
-        pred = np.maximum(m.predict(nx[feature_cols].fillna(0).values), get_min_tax(t))
+        pred = _predict_tax(m, nx, feature_cols, get_min_tax(t))
         pred = np.where(non_taxable_flag_from_df(nx), 0, pred)
 
         act = df_prep.loc[df_prep["年度"] == t, TARGET_COL]
@@ -374,6 +381,10 @@ def main():
     # config.py で設定した MODEL_CONFIG_PATH（models/04out_model_config.json）を読み込む
     config       = load_model_config(MODEL_CONFIG_PATH)
     feature_cols = config["feature_cols"]
+    # 05 は JSON の lgbm_params で学習する。config.py の LGBM_PARAMS と違えば、04 を実行し直していない（2026-12-17追加）
+    if config["lgbm_params"] != LGBM_PARAMS:
+        print(f"  ⚠ {MODEL_CONFIG_PATH} の lgbm_params が config.py の LGBM_PARAMS と違う。05 は JSON の値で学習する。"
+              f"config.py の値を使うなら、先に 04 を実行し直してください")
     min_tax      = get_min_tax(args.year)   # 予測年度の均等割（tax_reform.py の表）
 
     df_prep = pd.read_csv(PREPARED_DATA_PATH, encoding="utf-8-sig")
@@ -385,14 +396,9 @@ def main():
         reform_type="label_correction",
     )
     df_for_train = apply_reforms(df_prep.copy(), label_reforms)
-    model        = lgb.LGBMRegressor(**config["lgbm_params"])
     all_years    = sorted(df_for_train["年度"].unique().tolist())
     print(f"全年度再学習中... {all_years}（{len(df_for_train):,} 件）")
-    model.fit(
-        df_for_train[feature_cols].values,
-        df_for_train[TARGET_COL].values,
-        callbacks=[lgb.log_evaluation(period=-1)],
-    )
+    model        = _fit_lgbm(df_for_train, feature_cols, config["lgbm_params"])
     print("完了\n")
 
     # 信頼区間キャリブレーション
@@ -416,8 +422,7 @@ def main():
         pred_df[feature_cols] = pred_df[feature_cols].fillna(0)
         feature_reforms = []
         pred_df_out  = pred_df
-        X            = pred_df[feature_cols].fillna(0).values
-        pred_tax     = np.maximum(model.predict(X), min_tax).round(0).astype(int)
+        pred_tax     = _predict_tax(model, pred_df, feature_cols, min_tax).round(0).astype(int)
         total_pre_oku = pred_tax.sum() / 1e8
         total_oku     = total_pre_oku
     else:
@@ -426,8 +431,7 @@ def main():
         pred_df = estimate_next_year(df_prep, args.year, growth)
 
         # 補正前の予測（税制改正なしベースライン）
-        X_pre         = pred_df[feature_cols].fillna(0).values
-        pred_tax_pre  = np.maximum(model.predict(X_pre), min_tax).round(0).astype(int)
+        pred_tax_pre  = _predict_tax(model, pred_df, feature_cols, min_tax).round(0).astype(int)
         total_pre_oku = pred_tax_pre.sum() / 1e8
 
         # tax_reform feature_correction を適用
@@ -441,8 +445,7 @@ def main():
         print_reform_summary(feature_reforms)
         pred_df_out = apply_reforms(pred_df.copy(), feature_reforms)
 
-        X_reform  = pred_df_out[feature_cols].fillna(0).values
-        pred_tax  = np.maximum(model.predict(X_reform), min_tax).round(0).astype(int)
+        pred_tax  = _predict_tax(model, pred_df_out, feature_cols, min_tax).round(0).astype(int)
         total_oku = pred_tax.sum() / 1e8
 
     # 信頼区間

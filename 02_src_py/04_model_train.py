@@ -135,6 +135,32 @@ def _predict_with_nontaxable(
     return np.where(_fl, 0, pred)
 
 
+## 学習: 欠損を 0 で埋めた特徴量で LightGBM を学習する（05 の _fit_lgbm と同じ形。2026-12-17追加）
+def _fit_lgbm(train_df: pd.DataFrame, feat_cols: list) -> lgb.LGBMRegressor:
+    model = lgb.LGBMRegressor(**LGBM_PARAMS)
+    model.fit(
+        train_df[feat_cols].fillna(0).values,
+        train_df[TARGET_COL].values,
+        callbacks=[lgb.log_evaluation(period=-1)],
+    )
+    return model
+
+
+## ある年の行を、補正後の表（特徴量・予測用）と補正前の表（実績・非課税の判定用）から切り出す。
+## 戻り値の順番は（補正後, 補正前）（2026-12-17追加）
+def _year_rows(df: pd.DataFrame, df_corrected: pd.DataFrame, year: int) -> tuple[pd.DataFrame, pd.DataFrame]:
+    corr = df_corrected[df_corrected["年度"] == year].reset_index(drop=True)
+    raw  = df[df["年度"] == year].reset_index(drop=True)
+    return corr, raw
+
+
+## 実績と予測の合計（億円）と誤差率（%）。誤差率は + が過大予測（2026-12-17追加）
+def _agg_error(actual: np.ndarray, pred: np.ndarray) -> tuple[float, float, float]:
+    act_b = actual.sum() / 1e8
+    prd_b = pred.sum() / 1e8
+    return act_b, prd_b, (prd_b - act_b) / act_b * 100
+
+
 # ─── ウォークフォワード検証(時系列フォールド検証を実行する) ───────────────────────────────────────────────────
 def run_walkforward_folds(
     df: pd.DataFrame,
@@ -156,23 +182,15 @@ def run_walkforward_folds(
 
     for train_years, test_year in folds:
         tr_df  = df_corrected[df_corrected["年度"].isin(train_years)].reset_index(drop=True)
-        te_df  = df_corrected[df_corrected["年度"] == test_year].reset_index(drop=True)
-        te_raw = df[df["年度"] == test_year].reset_index(drop=True)
+        te_df, te_raw = _year_rows(df, df_corrected, test_year)
 
-        m = lgb.LGBMRegressor(**LGBM_PARAMS)
-        m.fit(
-            tr_df[feat_cols].fillna(0).values,
-            tr_df[TARGET_COL].values,
-            callbacks=[lgb.log_evaluation(period=-1)],
-        )
+        m = _fit_lgbm(tr_df, feat_cols)
 
         pred   = _predict_with_nontaxable(m, te_df, te_raw, feat_cols)
         actual = te_raw[TARGET_COL].values
         
         ## 実測合計・予測合計・誤差率・MAPE を計算（億円単位）
-        act_b  = actual.sum() / 1e8
-        prd_b  = pred.sum()   / 1e8
-        err_r  = (prd_b - act_b) / act_b * 100
+        act_b, prd_b, err_r = _agg_error(actual, pred)
         mape_v = mape(actual, pred)
 
         tag = "  ← テスト年" if test_year == TEST_YEAR else ""
@@ -223,25 +241,18 @@ def main():
     parser = argparse.ArgumentParser()
     ## 同時に指定できない（排他的な）コマンドライン引数のグループを作成するための argparse のメソッド
     mode_group = parser.add_mutually_exclusive_group()
-    mode_group.add_argument("--walkforward",  action="store_true",
+    mode_group.add_argument("--walkforward",  dest="mode", action="store_const", const="walkforward",
                             help="ウォークフォワード検証 + 標準最終モデル（TRAIN_YEARS）")
-    mode_group.add_argument("--retrain-all",  action="store_true",
+    mode_group.add_argument("--retrain-all",  dest="mode", action="store_const", const="retrain_all",
                             help="ウォークフォワード検証 + 全年度（TRAIN+TEST）再学習（実データ推奨）")
-    mode_group.add_argument("--standard",     action="store_true",
+    mode_group.add_argument("--standard",     dest="mode", action="store_const", const="standard",
                             help="標準モード（TRAIN_YEARS → TEST_YEAR の 1 回評価）")
     parser.add_argument("--min-train", type=int, default=WF_MIN_TRAIN_YEARS,
                         help=f"ウォークフォワードの最小訓練年数（デフォルト: {WF_MIN_TRAIN_YEARS}）")
     args = parser.parse_args()
 
     ## CLI フラグ > config の VALIDATION_MODE
-    if args.walkforward:
-        mode = "walkforward"
-    elif args.retrain_all:
-        mode = "retrain_all"
-    elif args.standard:
-        mode = "standard"
-    else:
-        mode = VALIDATION_MODE
+    mode = args.mode or VALIDATION_MODE
 
     ## config.py から MODEL_DIR = "models"　--(folder)
     os.makedirs(MODEL_DIR, exist_ok=True)
@@ -295,19 +306,11 @@ def main():
         final_train_years = TRAIN_YEARS
         print(f"── 最終モデル学習 ──")
 
-    # おためし
-    print(f"  final_train_years:{final_train_years}")
-    
     train_df = df_corrected[df_corrected["年度"].isin(final_train_years)].reset_index(drop=True)
     print(f"  訓練: {len(train_df):,} 件（{final_train_years[0]}〜{final_train_years[-1]}年・label補正済）\n")
 
-    model = lgb.LGBMRegressor(**LGBM_PARAMS)
     print("学習中... (LightGBM)")
-    model.fit(
-        train_df[feat_cols].values,
-        train_df[TARGET_COL].values,
-        callbacks=[lgb.log_evaluation(period=-1)],
-    )
+    model = _fit_lgbm(train_df, feat_cols)
     print("完了\n")
 
     # ── 訓練データでの精度（in-sample・参考） ─────────────────────────────────
@@ -325,8 +328,8 @@ def main():
         metrics_test = print_metrics(f"最終フォールド out-of-sample（{TEST_YEAR}年）", y_test, pred_test)
     else:
         print(f"── 個人レベル精度（テスト年 = {TEST_YEAR}年） ──")
-        test_df     = df_corrected[df_corrected["年度"] == TEST_YEAR].reset_index(drop=True)
-        test_df_raw = df[df["年度"] == TEST_YEAR].reset_index(drop=True)
+        ## ここで作る pred_test・test_df_raw は、下の 04out_val_result.csv の保存（同じ条件の分岐）でも使う
+        test_df, test_df_raw = _year_rows(df, df_corrected, TEST_YEAR)
         pred_test   = _predict_with_nontaxable(model, test_df, test_df_raw, feat_cols)
         y_test      = test_df_raw[TARGET_COL].values
         metrics_test = print_metrics("テストデータ（実測値）", y_test, pred_test)
@@ -348,13 +351,10 @@ def main():
     show_years   = final_train_years if mode == "retrain_all" else TRAIN_YEARS + [TEST_YEAR]
 
     for yr in show_years:
-        yr_raw  = df[df["年度"] == yr].reset_index(drop=True)
-        yr_corr = df_corrected[df_corrected["年度"] == yr].reset_index(drop=True)
+        yr_corr, yr_raw = _year_rows(df, df_corrected, yr)
         p_yr    = _predict_with_nontaxable(model, yr_corr, yr_raw, feat_cols)
         y_yr    = yr_raw[TARGET_COL].values
-        act_b   = y_yr.sum() / 1e8
-        prd_b   = p_yr.sum() / 1e8
-        err_r   = (prd_b - act_b) / act_b * 100
+        act_b, prd_b, err_r = _agg_error(y_yr, p_yr)
         note    = "（補正年）" if yr in reform_years else ""
         is_test = yr == TEST_YEAR
         if mode == "retrain_all" and is_test:
@@ -381,12 +381,10 @@ def main():
         ## fold4 の out-of-sample 予測をそのまま保存
         last_fold_preds.to_csv(VAL_PATH, index=False, encoding="utf-8-sig")
     else:
-        ## standard / walkforward: 最終モデルの TEST_YEAR 予測を保存
-        test_df     = df_corrected[df_corrected["年度"] == TEST_YEAR].reset_index(drop=True)
-        test_df_raw = df[df["年度"] == TEST_YEAR].reset_index(drop=True)
-        pred_test_final = _predict_with_nontaxable(model, test_df, test_df_raw, feat_cols)
+        ## standard / walkforward: 最終モデルの TEST_YEAR 予測を保存。
+        ## 予測は上の「個人レベル精度（テスト年度の評価）」で出した pred_test・test_df_raw を使い回す（同じ条件の分岐なので必ずある）
         result_df       = test_df_raw[["仮ID", "年度", TARGET_COL]].copy()
-        result_df["pred_tax"] = pred_test_final.round(0).astype(int)
+        result_df["pred_tax"] = pred_test.round(0).astype(int)
         result_df["error"]    = result_df["pred_tax"] - result_df[TARGET_COL]
         result_df.to_csv(VAL_PATH, index=False, encoding="utf-8-sig")
 
@@ -402,14 +400,7 @@ def main():
         "feature_cols": feat_cols,
         "train_years": final_train_years,
         "test_year": TEST_YEAR,
-        "lgbm_params": {
-            "n_estimators": LGBM_PARAMS["n_estimators"],
-            "learning_rate": LGBM_PARAMS["learning_rate"],
-            "num_leaves": LGBM_PARAMS["num_leaves"],
-            "min_child_samples": LGBM_PARAMS["min_child_samples"],
-            "random_state": LGBM_PARAMS["random_state"],
-            "n_jobs": LGBM_PARAMS["n_jobs"],
-        },
+        "lgbm_params": dict(LGBM_PARAMS),   # config の LGBM_PARAMS をそのまま記録（05 はこの値で学習する）
         "min_tax": get_min_tax(TEST_YEAR),   # 記録用（05 は予測年度の値を tax_reform.py の表から引く）
         "tax_reform_snapshot": TAX_REFORM_SNAPSHOT_PATH,
         "validation_mode": mode,
