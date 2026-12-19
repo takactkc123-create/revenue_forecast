@@ -1,37 +1,27 @@
 """
 04_model_train.py
 =================
-個人住民税予測モデル - Step4: モデル学習・時系列検証
+個人住民税予測モデル - Step4: モデルの学習と時系列検証
 
-LightGBM で個人別住民税額を学習し、時系列ホールドアウト（TEST_YEAR）で精度を検証する。
-tax_reform.py の REFORMS（label_correction）を適用してから学習する。
+LightGBM で個人別の住民税額を学習し、学習に使っていない年で精度を確かめる。
 
-【実行方法】
-  ※ 02_src_py/ の中で実行する例。プロジェクトルートからは uv run python 02_src_py/04_model_train.py でも実行できる。
-  uv run python 04_model_train.py                   # config の VALIDATION_MODE に従う
-  uv run python 04_model_train.py --standard        # 標準モード（TRAIN_YEARS → TEST_YEAR）
-        -> TRAIN_YEARS で学習 → TEST_YEAR で 1 回評価。保存モデル = TRAIN_YEARS 学習済み。
-  uv run python 04_model_train.py --walkforward     # ウォークフォワード検証 + 標準最終モデル
-        -> フォールド別精度確認後、同じ最終モデル（TRAIN_YEARS）を保存
-  uv run python 04_model_train.py --retrain-all     # ウォークフォワード検証 + 全年度再学習
-        -> フォールド別精度確認 → fold4 を 04out_val_result.csv に保存（TRAIN_YEARS + TEST_YEAR 全年度で再学習して保存)
-  uv run python 04_model_train.py --walkforward --min-train 3  # 最小訓練年数を変更
+【実行例】
+  uv run python 02_src_py/04_model_train.py                 # config の VALIDATION_MODE に従う
+  uv run python 02_src_py/04_model_train.py --standard      # TRAIN_YEARS で学習し、TEST_YEAR で評価
+  uv run python 02_src_py/04_model_train.py --walkforward   # 時系列の検証を加える
+  uv run python 02_src_py/04_model_train.py --retrain-all   # 時系列の検証のあと、全年度で学習し直す
 
-【import】
-  data/03out_individual_prepared.csv  ← 03_feature_eng.py の出力
-  config.py                           ← モデル設定（特徴量・パラメータ・学習年・テスト年）
-  tax_reform.py（REFORMS）               ← 税制改正の補正ルール
+【入力】
+  data/03out_individual_prepared.csv  ← 03 の出力
 
-【export】
-  models/04out_model_config.json           ← 特徴量・パラメータ設定（05 が参照）
-  data/04out_val_result.csv          ← 個人別予測 vs 実測（TEST_YEAR の out-of-sample）
-  data/04out_yearly_result.csv       ← 年度別合算精度
-  data/04out_walkforward_result.csv  ← walkforward / retrain_all モード時のみ出力
+【出力】
+  models/04out_model_config.json      特徴量・パラメータ・学習年（05 が読む）
+  data/04out_val_result.csv           テスト年の個人別の予測と実績
+  data/04out_yearly_result.csv        年度別の合計の精度
+  data/04out_walkforward_result.csv   フォールド別の精度（--walkforward・--retrain-all のときだけ）
 
-【定額減税（2024年）の扱い】
-  teigaku_reduction は active=False に設定済み。
-  実データを投入する際は、2024年の税額を定額減税前の水準に加工してから
-  01out_individual_raw.csv に配置する。モデル内での補正は行わない。
+【注意】
+  実データの 2024年の税額は、定額減税の前の水準に直してから使う（ここでは補正しない）。
 """
 
 import argparse
@@ -42,9 +32,7 @@ import pandas as pd
 import lightgbm as lgb
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 
-# data/ 等の相対パスはカレントディレクトリ基準のため、02_src_py/ の中から実行した場合は
-# プロジェクトルートへ戻す（2026-09-17追加）。ルートから実行した場合は何もしない。
-# import は sys.path（スクリプトの置き場所）を見るため、chdir しても config / tax_reform は読める。
+# 02_src_py/ の中から実行したときも、data/ などの相対パスが通るようにルートへ移る
 if os.path.basename(os.getcwd()) == "02_src_py":
     os.chdir("..")
 
@@ -66,26 +54,30 @@ WF_PATH     = "data/04out_walkforward_result.csv"
 
 
 # ─── 精度指標 ──────────────────────────────────────────────────────────────────
+# 指標の定義を変えるときは、07 の fig2・fig6 と README の評価指標の表も直す
 
-## 指標の定義（mape・wmape・print_metrics・_agg_error）を変えるときは、07 の fig2・fig6（保存した結果から
-## 同じ指標を計算して図に描く）と README の評価指標の表も直す（2026-12-18）。
-
-## 課税者1人ひとりの誤差率を同じ重みで平均（人数ベース）。
-## 実績0円は分母にできないため除外 → 非課税者を課税と誤予測しても反映されない。
-## 少額納税者のわずかな外れで大きくなりやすく、高額納税者の外れはほぼ効かない。
 def mape(y_true: np.ndarray, y_pred: np.ndarray) -> float:
+    """
+    課税者1人ずつの誤差率（%）を、同じ重みで平均する（人数ベース）。
+
+    実績 0円 の人は除くため、非課税者を課税と予測した誤りは表れない。少額の納税者の外れで大きくなりやすい。
+    """
     mask = y_true > 0
     return float(np.mean(np.abs((y_true[mask] - y_pred[mask]) / y_true[mask])) * 100)
 
-## Σ|誤差|÷Σ実績 ＝ 各人の誤差率を実績の税額で重み付けした平均（円ベース。税収と同じ視点）。
-## 0円の人の誤差も円で分子に入る。高額納税者の外れは税額に比例して効く（二乗するRMSEほどではない）。
-## 打ち消し合いを含まないため集計誤差率の上限（全員が同じ向きに外れた場合に一致）。主指標は集計誤差率。
+
 def wmape(y_true: np.ndarray, y_pred: np.ndarray) -> float:
+    """
+    誤差の合計 ÷ 実績の合計（%）を計算する（円ベース）。
+
+    実績 0円 の人の誤差も含む。誤差が打ち消し合わないため、集計誤差率の上限になる。
+    """
     total = np.sum(np.abs(y_true))
     return float(np.sum(np.abs(y_true - y_pred)) / total * 100) if total > 0 else float("nan")
 
 
 def print_metrics(label: str, y_true: np.ndarray, y_pred: np.ndarray) -> dict:
+    """個人単位の評価指標を計算して表示する"""
     mae_val   = mean_absolute_error(y_true, y_pred)
     rmse_val  = np.sqrt(mean_squared_error(y_true, y_pred))
     mape_val  = mape(y_true, y_pred)
@@ -102,7 +94,7 @@ def print_metrics(label: str, y_true: np.ndarray, y_pred: np.ndarray) -> dict:
 
 
 def show_feature_importance(model: lgb.LGBMRegressor, feature_cols: list, top_n: int = 10, show: bool = False):
-    """特徴量重要度の上位を表示する。数値は常に表示し、show=True のときは棒グラフも描く（ノートブック用）。"""
+    """特徴量重要度の上位を表示する（show=True のときは棒グラフも描く）"""
     fi = pd.DataFrame({
         "特徴量": feature_cols,
         "重要度": model.feature_importances_,
@@ -117,29 +109,28 @@ def show_feature_importance(model: lgb.LGBMRegressor, feature_cols: list, top_n:
         import matplotlib.pyplot as plt
         fig, ax = plt.subplots(figsize=(8, 5))
         ax.barh(fi["特徴量"], fi["重要度"], color="steelblue")
-        ax.invert_yaxis()  # 重要度1位が上に来るように反転
+        ax.invert_yaxis()  # 重要度の高い順に上から並べる
         ax.set_xlabel("重要度")
         ax.set_title(f"特徴量重要度 Top{top_n}")
         plt.tight_layout()
         plt.show()
         plt.close()
 
-## モデル予測に非課税フラグを適用して返す
+
 def _predict_with_nontaxable(
     model: lgb.LGBMRegressor,
     feat_df: pd.DataFrame,
     raw_df: pd.DataFrame,
     feat_cols: list,
 ) -> np.ndarray:
-    ## モデル予測値を取得し、最小税額は各年度の均等割（tax_reform.py の表）となるよう設定
+    """税額を予測し、均等割を下限にそろえ、非課税者を 0円 にする"""
     pred = np.maximum(model.predict(feat_df[feat_cols].values), min_tax_for_rows(raw_df))
-    ## tax_reform.py より関数を読み込み、非課税フラグを計算
     _fl  = non_taxable_flag_from_df(raw_df)
     return np.where(_fl, 0, pred)
 
 
-## 学習: LightGBM を学習する（欠損は読み込み直後に埋めてある。KEEP_NAN_COLS は欠損のまま。05 の _fit_lgbm と同じ形。2026-12-17追加）
 def _fit_lgbm(train_df: pd.DataFrame, feat_cols: list) -> lgb.LGBMRegressor:
+    """LightGBM を学習する（欠損は処理済みの前提）"""
     model = lgb.LGBMRegressor(**LGBM_PARAMS)
     model.fit(
         train_df[feat_cols].values,
@@ -149,29 +140,33 @@ def _fit_lgbm(train_df: pd.DataFrame, feat_cols: list) -> lgb.LGBMRegressor:
     return model
 
 
-## ある年の行を、補正後の表（特徴量・予測用）と補正前の表（実績・非課税の判定用）から切り出す。
-## 戻り値の順番は（補正後, 補正前）（2026-12-17追加）
 def _year_rows(df: pd.DataFrame, df_corrected: pd.DataFrame, year: int) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """ある年の行を（税制改正の補正後, 補正前）の順で返す。補正後は特徴量に、補正前は実績と非課税の判定に使う"""
     corr = df_corrected[df_corrected["年度"] == year].reset_index(drop=True)
     raw  = df[df["年度"] == year].reset_index(drop=True)
     return corr, raw
 
 
-## 実績と予測の合計（億円）と誤差率（%）。誤差率は + が過大予測（2026-12-17追加）
 def _agg_error(actual: np.ndarray, pred: np.ndarray) -> tuple[float, float, float]:
+    """（実績の合計 億円, 予測の合計 億円, 集計誤差率 %）を返す。誤差率は + が過大予測"""
     act_b = actual.sum() / 1e8
     prd_b = pred.sum() / 1e8
     return act_b, prd_b, (prd_b - act_b) / act_b * 100
 
 
-# ─── ウォークフォワード検証(時系列フォールド検証を実行する) ───────────────────────────────────────────────────
+# ─── ウォークフォワード検証 ───────────────────────────────────────────────────
 def run_walkforward_folds(
     df: pd.DataFrame,
     df_corrected: pd.DataFrame,
     feat_cols: list,
     min_train: int = WF_MIN_TRAIN_YEARS,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    ## 各年tについて「tより前の年」をtrain候補にし、その数がmin_train（=2）以上ある年だけ採用
+    """
+    各年を、それより前の年だけで学習して予測し、精度を確かめる（学習年が min_train 年以上ある年が対象）。
+
+    Returns:
+        (フォールド別の精度, TEST_YEAR の個人別の予測)
+    """
     all_years = sorted(df["年度"].unique().tolist())
     folds = [
         ([y for y in all_years if y < t], t)
@@ -191,8 +186,7 @@ def run_walkforward_folds(
 
         pred   = _predict_with_nontaxable(m, te_df, te_raw, feat_cols)
         actual = te_raw[TARGET_COL].values
-        
-        ## 実測合計・予測合計・誤差率・MAPE を計算（億円単位）
+
         act_b, prd_b, err_r = _agg_error(actual, pred)
         mape_v = mape(actual, pred)
 
@@ -206,13 +200,12 @@ def run_walkforward_folds(
             "test_year"      : test_year,
             "n_train"        : len(tr_df),
             "n_test"         : len(te_df),
-            "actual_oku"     : round(act_b, 2), # 億円単位(小数点2桁で丸める)
+            "actual_oku"     : round(act_b, 2),
             "pred_oku"       : round(prd_b, 2),
             "agg_error_pct"  : round(err_r, 2),
             "individual_mape": round(mape_v, 2),
         })
 
-        ## 最終フォールド（test=TEST_YEAR）の個人別予測を保持
         if test_year == TEST_YEAR:
             last_fold_preds = te_raw[["仮ID", "年度", TARGET_COL]].copy()
             last_fold_preds["pred_tax"] = pred.round(0).astype(int)
@@ -241,8 +234,9 @@ def run_walkforward_folds(
 
 # ─── メイン ───────────────────────────────────────────────────────────────────
 def main():
+    """モデルを学習・検証し、設定と精度を保存する"""
     parser = argparse.ArgumentParser()
-    ## 同時に指定できない（排他的な）コマンドライン引数のグループを作成するための argparse のメソッド
+    # 検証モードは1つだけ指定できる
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument("--walkforward",  dest="mode", action="store_const", const="walkforward",
                             help="ウォークフォワード検証 + 標準最終モデル（TRAIN_YEARS）")
@@ -254,15 +248,13 @@ def main():
                         help=f"ウォークフォワードの最小訓練年数（デフォルト: {WF_MIN_TRAIN_YEARS}）")
     args = parser.parse_args()
 
-    ## CLI フラグ > config の VALIDATION_MODE
+    # 引数の指定がなければ config の値を使う
     mode = args.mode or VALIDATION_MODE
 
-    ## config.py から MODEL_DIR = "models"　--(folder)
     os.makedirs(MODEL_DIR, exist_ok=True)
     print(f"=== 04: モデル学習・時系列検証  [{mode}モード] ===\n")
 
-    ## config.py から PREPARED_DATA_PATH = "data/03out_individual_prepared.csv"
-    print(f"データ読込: {PREPARED_DATA_PATH}") 
+    print(f"データ読込: {PREPARED_DATA_PATH}")
     df = pd.read_csv(PREPARED_DATA_PATH, encoding="utf-8-sig")
     print(f"  {len(df):,} 件 / {df['年度'].nunique()} 年分\n")
 
@@ -270,15 +262,14 @@ def main():
     missing   = [c for c in FEATURE_COLS if c not in df.columns]
     if missing:
         print(f"  ! 列なし（スキップ）: {missing}\n")
-    ## 欠損を 0 で埋める（config.py の KEEP_NAN_COLS の前年の列は欠損のまま残す。2026-12-17変更）
+    # 欠損を 0 で埋める（KEEP_NAN_COLS の列は欠損のまま使う）
     fill_cols = [c for c in feat_cols if c not in KEEP_NAN_COLS]
     df[fill_cols] = df[fill_cols].fillna(0)
 
     # ── 税制改正補正（学習ラベル） ───────────────────────────────────────────
-    ## 補正ルールは tax_reform.py の REFORMS。記録（スナップショット）が古ければ警告する（計算には影響しない）
     print("── 税制改正補正（label_correction） ──")
-    check_reform_snapshot()
-    
+    check_reform_snapshot()   # 補正ルールの記録が古ければ警告する
+
     reforms = load_reforms(
         target_year=max(TRAIN_YEARS + [TEST_YEAR]),
         reform_type="label_correction",
@@ -295,7 +286,7 @@ def main():
                 print(f"  {yr}年 平均税額: 補正前 {orig:.1f}万円 → 補正後 {corr:.1f}万円")
     print()
 
-    # ── ウォークフォワード検証（walkforward / retrain_all モード ─────────────
+    # ── ウォークフォワード検証 ────────────────────────────────────────────────
     last_fold_preds = pd.DataFrame()
     if mode in ("walkforward", "retrain_all"):
         _, last_fold_preds = run_walkforward_folds(
@@ -326,14 +317,13 @@ def main():
 
     # ── 個人レベル精度（テスト年度の評価） ───────────────────────────────────
     if mode == "retrain_all" and not last_fold_preds.empty:
-        ## retrain_all: fold4 の out-of-sample 予測を評価（train=2020-2024, test=2025）
+        # 最終モデルは TEST_YEAR も学習するため、最終フォールドの予測で評価する
         print(f"── 個人レベル精度（ウォークフォワード最終フォールド: train={TRAIN_YEARS[0]}〜{TRAIN_YEARS[-1]} → test={TEST_YEAR}）──")
         y_test    = last_fold_preds[TARGET_COL].values
         pred_test = last_fold_preds["pred_tax"].values.astype(float)
         metrics_test = print_metrics(f"最終フォールド out-of-sample（{TEST_YEAR}年）", y_test, pred_test)
     else:
         print(f"── 個人レベル精度（テスト年 = {TEST_YEAR}年） ──")
-        ## ここで作る pred_test・test_df_raw は、下の 04out_val_result.csv の保存（同じ条件の分岐）でも使う
         test_df, test_df_raw = _year_rows(df, df_corrected, TEST_YEAR)
         pred_test   = _predict_with_nontaxable(model, test_df, test_df_raw, feat_cols)
         y_test      = test_df_raw[TARGET_COL].values
@@ -383,30 +373,22 @@ def main():
 
     # ── 04out_val_result.csv の保存 ───────────────────────────────────────────
     if mode == "retrain_all" and not last_fold_preds.empty:
-        ## fold4 の out-of-sample 予測をそのまま保存
         last_fold_preds.to_csv(VAL_PATH, index=False, encoding="utf-8-sig")
     else:
-        ## standard / walkforward: 最終モデルの TEST_YEAR 予測を保存。
-        ## 予測は上の「個人レベル精度（テスト年度の評価）」で出した pred_test・test_df_raw を使い回す（同じ条件の分岐なので必ずある）
         result_df       = test_df_raw[["仮ID", "年度", TARGET_COL]].copy()
         result_df["pred_tax"] = pred_test.round(0).astype(int)
         result_df["error"]    = result_df["pred_tax"] - result_df[TARGET_COL]
         result_df.to_csv(VAL_PATH, index=False, encoding="utf-8-sig")
 
-    # ── CSV・モデル保存 ──────────────────────────────────────────────────────
-    
-    ## 04_model_train.py で定義 : YEARLY_PATH = "data/04out_yearly_result.csv"
-    ## data の フィールドは yearly_rows で設定
+    # ── 年度別の精度と設定の保存 ──────────────────────────────────────────────
     pd.DataFrame(yearly_rows).to_csv(YEARLY_PATH, index=False, encoding="utf-8-sig")
 
-    ## config.py で設定 MODEL_CONFIG_PATH  = "models/04out_model_config.json"
-    ## data の フィールドは model_config で設定
     model_config = {
         "feature_cols": feat_cols,
         "train_years": final_train_years,
         "test_year": TEST_YEAR,
-        "lgbm_params": dict(LGBM_PARAMS),   # config の LGBM_PARAMS をそのまま記録（05 はこの値で学習する）
-        "min_tax": get_min_tax(TEST_YEAR),   # 記録用（05 は予測年度の値を tax_reform.py の表から引く）
+        "lgbm_params": dict(LGBM_PARAMS),   # 05 はこの値で学習する
+        "min_tax": get_min_tax(TEST_YEAR),   # 記録用（05 は使わない）
         "tax_reform_snapshot": TAX_REFORM_SNAPSHOT_PATH,
         "validation_mode": mode,
     }

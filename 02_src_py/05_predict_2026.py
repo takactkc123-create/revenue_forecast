@@ -1,42 +1,24 @@
 """
 05_predict_2026.py
 ==================
-個人住民税予測モデル - Step5: 翌年度予測（デフォルト: 2026年）
+個人住民税予測モデル - Step5: 翌年度予測
 
-04_model_train.py が保存した設定（models/04out_model_config.json の特徴量・パラメータ・学習年）を使い、
-全年度で学習し直して翌年の個人別住民税額を予測する（04 のモデルのファイルは読まない）。
-実データがない場合は直近年をベースに給与・所得トレンドを外挿して推計する。
-tax_reform.py の REFORMS（feature_correction）を適用して税制改正を特徴量に反映する。
+04 が保存した設定（特徴量・パラメータ）を使って全年度で学習し直し、翌年度の個人別の住民税額を予測する。
+翌年度の所得は、直近年の所得に伸び率を掛けて推計する（--file で実データを渡したときはその値を使う）。
 
-【実行方法】
-  ※ 02_src_py/ の中で実行する例。プロジェクトルートからは uv run python 02_src_py/05_predict_2026.py でも実行できる。
-  uv run python 05_predict_2026.py
-  uv run python 05_predict_2026.py --year 2027
-  uv run python 05_predict_2026.py --file data/individual_2026_input.csv  # 実データがある場合
-  uv run python 05_predict_2026.py --wage-rate 0.025   # 給与上昇率を直接指定
-  uv run python 05_predict_2026.py --wage-delta 0.013  # 実績トレンド + 1.3%
-  uv run python 05_predict_2026.py --no-backtest       # 過去年検証を省略（約30秒短縮）
-  uv run python 05_predict_2026.py --growth table      # 伸び率を config の FORECAST_GROWTH_TABLE（春闘など）から取る
-  uv run python 05_predict_2026.py --growth none       # 伸ばさない（直近年の所得のまま。06 は自動のトレンド補正を掛けない）
-  uv run python 05_predict_2026.py --pension-rate 0.019  # 年金収入の伸び率を直接指定
+【実行例】（オプションの一覧は --help、伸び率の方式は README を参照）
+  uv run python 02_src_py/05_predict_2026.py
+  uv run python 02_src_py/05_predict_2026.py --growth table   # 伸び率を config の表から取る
+  uv run python 02_src_py/05_predict_2026.py --file data/individual_2026_input.csv
 
-【伸び率の方式】（既定は config の GROWTH_SOURCE="auto"）
-  auto : 実績の全員平均の直近2年の伸び率 / table : FORECAST_GROWTH_TABLE の値（事業所得は自動）/ none : すべて0%
-  直接指定（--wage-rate・--pension-rate・WAGE_RATE_OVERRIDE）と上乗せ（--wage-delta）は方式より優先する。
-  過去年検証は本番と同じ方式で行う。直接指定・上乗せがあるときは auto で検証し、06 は自動のトレンド補正を掛けない。
+【入力】
+  data/03out_individual_prepared.csv      ← 03 の出力
+  models/04out_model_config.json          ← 04 の出力
 
-【import】
-  data/03out_individual_prepared.csv  ← 03 の出力
-  models/04out_model_config.json            ← 04 の出力
-  config.py                           ← モデル設定（特徴量・パラメータ・学習年・テスト年）
-  tax_reform.py（REFORMS）               ← 税制改正の補正ルール
-
-【export】
-  data/05out_prediction_YYYY.csv          ← 個人別予測値（信頼区間付き）
-  data/05out_prediction_summary_YYYY.csv  ← 合計・個人の区間の合計（参考。合計の信頼区間は 06）
-  data/05out_forecast_backtest.csv        ← 05 と同じ方法で過去年を予測した誤差（06 のトレンド補正の根拠）
-
-
+【出力】
+  data/05out_prediction_YYYY.csv          個人別の予測値と信頼区間
+  data/05out_prediction_summary_YYYY.csv  合計・伸び率の方式
+  data/05out_forecast_backtest.csv        過去年検証の誤差（06 のトレンド補正に使う）
 """
 
 import argparse
@@ -48,9 +30,7 @@ import numpy as np
 import pandas as pd
 import lightgbm as lgb
 
-# data/ 等の相対パスはカレントディレクトリ基準のため、02_src_py/ の中から実行した場合は
-# プロジェクトルートへ戻す（2026-09-17追加）。ルートから実行した場合は何もしない。
-# import は sys.path（スクリプトの置き場所）を見るため、chdir しても config / tax_reform は読める。
+# 02_src_py/ の中から実行したときも、data/ などの相対パスが通るようにルートへ移る
 if os.path.basename(os.getcwd()) == "02_src_py":
     os.chdir("..")
 
@@ -71,6 +51,7 @@ from config import (
 
 # ─── モデル設定 JSON の読み込み ─────────────────────────────────────────────────
 def load_model_config(path: str) -> dict:
+    """04 が保存した設定（JSON）を読み込む"""
     with open(path, encoding="utf-8") as f:
         config = json.load(f)
     return config
@@ -78,7 +59,7 @@ def load_model_config(path: str) -> dict:
 
 # ─── 学習と予測（本番・信頼区間・過去年検証で共通） ──────────────────────────────
 def _fit_lgbm(train_df: pd.DataFrame, feature_cols: list, lgbm_params: dict) -> lgb.LGBMRegressor:
-    """LightGBM を学習する（欠損は読み込み直後に埋めてある。KEEP_NAN_COLS は欠損のまま。2026-12-17追加）"""
+    """LightGBM を学習する（欠損は処理済みの前提）"""
     model = lgb.LGBMRegressor(**lgbm_params)
     model.fit(
         train_df[feature_cols].values,
@@ -89,7 +70,7 @@ def _fit_lgbm(train_df: pd.DataFrame, feature_cols: list, lgbm_params: dict) -> 
 
 
 def _predict_tax(model: lgb.LGBMRegressor, df: pd.DataFrame, feature_cols: list, min_tax: int) -> np.ndarray:
-    """予測し、均等割を下限にそろえる（欠損は呼び出す前に埋めてある。丸めない値を返す。非課税の0円はここでは掛けない。2026-12-17追加）"""
+    """税額を予測し、均等割を下限にそろえる（非課税者を 0円 にする処理は含まない）"""
     return np.maximum(model.predict(df[feature_cols].values), min_tax)
 
 
@@ -100,6 +81,7 @@ def _estimate_housing_credit(
     rng: np.random.Generator,
     target_year: int,
 ) -> np.ndarray:
+    """住宅ローン控除の翌年の額を、一部の人の控除が終わるものとして推計する"""
     if "住宅借入金特別控除" not in prev_df.columns:
         return np.zeros(n, dtype=int)
     prev_housing = prev_df["住宅借入金特別控除"].values.astype(float)
@@ -116,18 +98,10 @@ def compute_conformal_interval(
     coverage: float,
 ) -> tuple[float, dict]:
     """
-    個人ごとの信頼区間の幅（±q）を split conformal prediction で計算する（2026-12-17 書き直し。A1・A2）。
+    個人ごとの信頼区間の幅（±q）を split conformal prediction で計算する。
 
-    - 学習に使っていない年で測る: train_years のうち test_year より前の年で学習し、test_year を予測する
-      （retrain_all では train_years に test_year が入るため、そのまま使うと学習した年で誤差を測ることになる）。
-    - 課税と判定した人だけで分位点をとる: 非課税と判定した人の区間は本番でも 0円に固定し、q を使わないため。
-      課税と判定したのに実績が均等割未満（0円を含む）の人は、区間の下限が均等割なのでどんな q でも外れる。外れ具合を ∞ にして数える。
-    - q は外れ具合の ⌈(n+1)×coverage⌉ 番目の値（split conformal の保証どおりの順位）。
-
-    保証される文: 課税と判定した人について、実績の税額がその人の区間に入る確率は coverage 以上
-    （test_year の実績で測った値。予測年の所得の推計と税制の表が正しいという前提での幅で、推計の外れや税制の変化は含まない）。
-    非課税と判定した人の判定の当たりは、戻り値の dict で別に示す。
-    個人の区間を全員分合計した値は「全員が同時に区間の端まで外れた場合」で、合計の信頼区間ではない（合計の区間は 06 が過去年検証から作る）。
+    test_year より前の年で学習し、test_year に課税と判定した人の誤差から q を決める。
+    q は予測モデルの誤差だけを表し、翌年の所得の推計の外れや税制の変化は含まない。
 
     戻り値: (q, 測った条件と判定の当たりの数の dict)
     """
@@ -148,10 +122,10 @@ def compute_conformal_interval(
     actual   = raw_test[TARGET_COL].values
     non_tax  = non_taxable_flag_from_df(raw_test)
 
-    ## 外れ具合: 実績が均等割以上なら |実績 − 予測|、均等割未満ならどんな q でも区間に入らないので ∞
+    # 区間の下限は均等割なので、実績が均等割未満の人はどんな q でも区間に入らない（誤差を ∞ とする）
     scores = np.where(actual >= min_tax, np.abs(actual - pred), np.inf)[~non_tax]
     n      = len(scores)
-    k      = int(np.ceil((n + 1) * coverage))
+    k      = int(np.ceil((n + 1) * coverage))   # split conformal の分位点の順位
     q      = float(np.sort(scores)[k - 1]) if 1 <= k <= n else float("inf")
     info = {
         "calib_years"      : calib_years,
@@ -175,14 +149,9 @@ def decide_growth_rates(
     pension_rate: float | None = None,
 ) -> dict:
     """
-    給与・年金・事業所得の伸び率を決める（estimate_next_year() に渡す）。
+    給与・年金・事業所得の伸び率を決める。直接指定（wage_rate・pension_rate）と上乗せ（wage_delta）を優先する。
 
-    growth_source:
-      "auto"  : 実績の全員平均の直近2年の伸び率
-      "table" : config の FORECAST_GROWTH_TABLE の target_year の値（事業所得は自動）。
-                給与・年金の値が欠けていればエラー（欠けた年だけ自動にすると、過去年検証と本番で方式が混ざるため）
-      "none"  : すべて0%（外挿しない）
-    直接指定（wage_rate・pension_rate）と上乗せ（wage_delta）は growth_source より優先する。
+    growth_source: "auto"（直近2年の実績の平均）/ "table"（FORECAST_GROWTH_TABLE。事業所得は auto）/ "none"（0%）
 
     Returns:
         {"給与": {"col", "rate", "source"}, "年金": {...}, "事業所得": {...}}
@@ -190,7 +159,7 @@ def decide_growth_rates(
     if growth_source not in ("auto", "table", "none"):
         raise ValueError(f"伸び率の方式は auto / table / none のいずれか（指定: {growth_source}）")
     salary_col  = "給与収入" if "給与収入" in df.columns else "給与所得"
-    # 年金は収入（雑収入）に伸び率を掛け、所得は控除を引き直して計算する。雑収入の列がないデータは雑所得に掛ける
+    # 年金は収入に伸び率を掛け、所得は収入から計算し直す。収入の列がなければ所得に掛ける
     pension_col = "雑収入_公的年金等" if "雑収入_公的年金等" in df.columns else "雑所得_公的年金等"
     items = {  # 名前: (伸び率を掛ける列, FORECAST_GROWTH_TABLE のキー。None は表を使わない)
         "給与"    : (salary_col,        "給与収入"),
@@ -210,7 +179,7 @@ def decide_growth_rates(
             rate, source = 0.0, "0%"
         elif growth_source == "table" and table_key is not None:
             value = FORECAST_GROWTH_TABLE.get(table_key, {}).get(target_year)
-            if value is None:
+            if value is None:   # 欠けた年だけ自動にすると、本番と過去年検証で方式が混ざるため止める
                 raise ValueError(f"config の FORECAST_GROWTH_TABLE「{table_key}」に {target_year}年度の値がありません（伸び率の方式 table）")
             rate, source = float(value), "表"
         else:
@@ -233,7 +202,7 @@ def estimate_next_year(
     target_year: int,
     rates: dict,
 ) -> pd.DataFrame:
-    """直近年のレコードをコピーし、rates（decide_growth_rates() の戻り値）の伸び率で所得を伸ばして翌年を推計する。"""
+    """直近年のデータをもとに、所得・控除・税額控除の翌年の値を推計する（rates は decide_growth_rates の戻り値）"""
     last_year = df["年度"].max()
     base_df   = df[df["年度"] == last_year].copy()
 
@@ -265,7 +234,7 @@ def estimate_next_year(
             next_df["給与所得"] * (1 + eff_wage_rate) * noise
         ).clip(0).round(0).astype(int)
 
-    # 事業所得・年金収入（gross）にトレンドを適用。年金所得は収入から再計算
+    # 事業所得と年金収入を伸ばし、年金所得は収入から計算し直す
     for col in ["事業所得_営業等", "雑収入_公的年金等"]:
         if col in next_df.columns:
             rate  = rates["事業所得"]["rate"] if col == "事業所得_営業等" else rates["年金"]["rate"]
@@ -293,7 +262,7 @@ def estimate_next_year(
     ).round(0).astype(int)
 
     next_df["差引所得控除合計"] = sum(
-        next_df[c] for c in DEDUCTION_COLS if c in next_df.columns   # 合計する14列は config（03 と共通）
+        next_df[c] for c in DEDUCTION_COLS if c in next_df.columns
     )
 
     safe_total = next_df["総所得金額等"].replace(0, np.nan)
@@ -305,7 +274,6 @@ def estimate_next_year(
         next_df["課税標準額"] / safe_total
     ).fillna(0).clip(0, 1)
 
-    # 税額控除推計
     print("  税額控除推計:")
     next_df["住宅借入金特別控除"] = _estimate_housing_credit(base_df, len(next_df), rng, target_year)
     next_df["寄附金税額控除"] = estimate_furusato_resident_deduction(
@@ -336,14 +304,9 @@ def run_forecast_backtest(
     min_train: int = 2,
 ) -> pd.DataFrame:
     """
-    05 と同じ方法で過去年を予測し、実績と比べる（06 のトレンド補正の根拠）。
+    過去の各年を、本番と同じ方法（それより前の年で学習し、所得を推計して予測）で予測し、実績と比べる。
 
-    04 の検証は検証年の本当の特徴量で予測するため、モデル自体の誤差しか測れない。
-    本番の予測では estimate_next_year() で特徴量を推計するので、その誤差も含めてここで測る。
-    各年 t について、t より前の年だけで学習し、estimate_next_year(t より前, t) の特徴量で予測する。
-    伸び率は本番と同じ方式（growth_source）で決める。トレンド補正の乗率は「その方式の偏り」を打ち消す値なので、
-    方式をそろえないと補正がずれる。直接指定・上乗せは1つの値で過去年を予測できないので使わない
-    （その場合、main は auto で検証し、method_label にその旨を書く）。
+    04 の検証と違い、所得の推計の外れも含めた誤差を測る。06 はこの誤差の平均でトレンド補正を行う。
     """
     method_label = method_label or growth_source
     years = sorted(df_prep["年度"].unique().tolist())
@@ -353,7 +316,7 @@ def run_forecast_backtest(
         tr   = apply_reforms(hist.copy(), load_reforms(target_year=t - 1, reform_type="label_correction"))
         m    = _fit_lgbm(tr, feature_cols, lgbm_params)
 
-        # estimate_next_year() と補正ルールの途中経過は、4年分だと長いので表示しない
+        # 推計の途中経過は表示しない
         with contextlib.redirect_stdout(io.StringIO()):
             nx = estimate_next_year(hist, t, decide_growth_rates(hist, t, growth_source))
             nx = apply_reforms(nx, load_reforms(target_year=t, reform_type="feature_correction"))
@@ -376,6 +339,7 @@ def run_forecast_backtest(
 
 
 def main():
+    """学習・信頼区間の計算・翌年の予測・保存・過去年検証を順に行う"""
     parser = argparse.ArgumentParser()
     parser.add_argument("--year", type=int, default=PREDICT_YEAR,
                         help=f"予測年度（デフォルト: {PREDICT_YEAR}）")
@@ -396,26 +360,24 @@ def main():
 
     print(f"=== 05: {args.year}年度 予測 ===\n")
 
-    
     if not os.path.exists(MODEL_CONFIG_PATH):
         print(f"エラー: {MODEL_CONFIG_PATH} がありません。先に 04_model_train.py を実行してください。")
         return
 
-    # config.py で設定した MODEL_CONFIG_PATH（models/04out_model_config.json）を読み込む
     config       = load_model_config(MODEL_CONFIG_PATH)
     feature_cols = config["feature_cols"]
-    # 05 は JSON の lgbm_params で学習する。config.py の LGBM_PARAMS と違えば、04 を実行し直していない（2026-12-17追加）
+    # config を変えたあと、04 を実行し直していないときに知らせる
     if config["lgbm_params"] != LGBM_PARAMS:
         print(f"  ⚠ {MODEL_CONFIG_PATH} の lgbm_params が config.py の LGBM_PARAMS と違う。05 は JSON の値で学習する。"
               f"config.py の値を使うなら、先に 04 を実行し直してください")
-    min_tax      = get_min_tax(args.year)   # 予測年度の均等割（tax_reform.py の表）
+    min_tax      = get_min_tax(args.year)   # 予測年度の均等割
 
     df_prep = pd.read_csv(PREPARED_DATA_PATH, encoding="utf-8-sig")
-    ## 欠損を 0 で埋める（config.py の KEEP_NAN_COLS の前年の列は欠損のまま残す。2026-12-17変更）
+    # 欠損を 0 で埋める（KEEP_NAN_COLS の列は欠損のまま使う）
     fill_cols = [c for c in feature_cols if c not in KEEP_NAN_COLS]
     df_prep[fill_cols] = df_prep[fill_cols].fillna(0)
 
-    # 全年度（label_correction 済み）で再学習
+    # 全年度で学習し直す
     label_reforms = load_reforms(
         target_year=max(config["train_years"] + [config["test_year"]]),
         reform_type="label_correction",
@@ -426,7 +388,7 @@ def main():
     model        = _fit_lgbm(df_for_train, feature_cols, config["lgbm_params"])
     print("完了\n")
 
-    # 信頼区間キャリブレーション
+    # 信頼区間の幅を計算
     print("信頼区間キャリブレーション中...")
     q_cov, calib_info = compute_conformal_interval(
         config, df_prep, feature_cols, coverage=CONFORMAL_COVERAGE
@@ -440,7 +402,7 @@ def main():
     print(f"  判定の外れ: 非課税と判定して実績は課税 {calib_info['n_non_taxable_ng']:,}人、"
           f"課税と判定して実績は均等割未満 {calib_info['n_taxable_ng']:,}人\n")
 
-    # 伸び率の方式と直接指定（直接指定・上乗せがあると、過去年検証でその偏りを測れない）
+    # 伸び率の方式と直接指定
     growth_source = args.growth or GROWTH_SOURCE
     wage_rate     = args.wage_rate if args.wage_rate is not None else WAGE_RATE_OVERRIDE
     wage_delta    = args.wage_delta
@@ -451,7 +413,7 @@ def main():
     if args.file:
         print(f"実データ読込: {args.file}")
         pred_df      = pd.read_csv(args.file, encoding="utf-8-sig")
-        pred_df[fill_cols] = pred_df[fill_cols].fillna(0)   # 上の fill_cols（KEEP_NAN_COLS は欠損のまま）
+        pred_df[fill_cols] = pred_df[fill_cols].fillna(0)
         feature_reforms = []
         pred_df_out  = pred_df
         pred_tax     = _predict_tax(model, pred_df, feature_cols, min_tax).round(0).astype(int)
@@ -462,18 +424,16 @@ def main():
         growth  = decide_growth_rates(df_prep, args.year, growth_source, wage_rate, wage_delta, args.pension_rate)
         pred_df = estimate_next_year(df_prep, args.year, growth)
 
-        # 補正前の予測（税制改正なしベースライン）
+        # 税制改正の補正前の予測
         pred_tax_pre  = _predict_tax(model, pred_df, feature_cols, min_tax).round(0).astype(int)
         total_pre_oku = pred_tax_pre.sum() / 1e8
 
-        # tax_reform feature_correction を適用
+        # 税制改正の補正を適用
         print(f"\n── 税制改正補正（feature_correction, {args.year}年） ──")
         feature_reforms = load_reforms(
             target_year=args.year, reform_type="feature_correction"
         )
-        # 給与所得控除の引き上げ（2026年〜 55万→65万）は、estimate_next_year() が
-        # compute_salary_income(..., year=target_year) で年度判定して適用済み。
-        # tax_reform.py の REFORMS には持たせない（二重適用になるため）。
+        # 給与所得控除の引き上げは estimate_next_year で適用済み（REFORMS に入れると二重適用になる）
         print_reform_summary(feature_reforms)
         pred_df_out = apply_reforms(pred_df.copy(), feature_reforms)
 
@@ -484,8 +444,7 @@ def main():
     pred_tax_lower = np.maximum(pred_tax - q_cov, min_tax).round(0).astype(int)
     pred_tax_upper = (pred_tax + q_cov).round(0).astype(int)
 
-    # ── 非課税者の予測・信頼区間を 0 に上書き ────────────────────────────────
-    # 均等割（min_tax）は課税者の下限。非課税基準以下の人には適用しない。
+    # 非課税者の予測と信頼区間を 0円 にする
     _non_taxable = non_taxable_flag_from_df(pred_df_out)
     pred_tax       = np.where(_non_taxable, 0, pred_tax)
     pred_tax_lower = np.where(_non_taxable, 0, pred_tax_lower)
@@ -506,11 +465,11 @@ def main():
         print(f"  税制改正補正効果           : {reform_effect:>+8.2f} 億円")
     print(f"  {args.year}年度 課税合計（最終）: {total_oku:>8.2f} 億円  ({diff/last_year_total*100:>+.2f}%)")
     print(f"  予測人員                   : {len(pred_df_out):>8,} 人")
-    n_taxable = int((pred_tax != 0).sum())  # 2026-09-09追加: 非課税者を除いた課税者数
+    n_taxable = int((pred_tax != 0).sum())
     print(f"  うち課税者数（非課税除く）  : {n_taxable:>8,} 人")
     total_lower = pred_tax_lower.sum() / 1e8
     total_upper = pred_tax_upper.sum() / 1e8
-    ## 個人の区間を全員分合計した値。全員が同時に区間の端まで外れた場合で、合計の信頼区間ではない（合計の区間は 06。2026-12-17）
+    # 個人の区間の合計は、合計の信頼区間ではない（合計の信頼区間は 06 で計算する）
     print(f"  個人の{CI_LABEL}%区間の合計 [{total_lower:.2f} 〜 {total_upper:.2f}] 億円"
           f"（全員が同時に区間の端まで外れた場合の参考値。合計の{CI_LABEL}%区間は 06）")
     print(f"{'='*60}")
@@ -541,7 +500,7 @@ def main():
     sum_path = f"data/05out_prediction_summary_{args.year}.csv"
 
     out_df.to_csv(out_path, index=False, encoding="utf-8-sig")
-    # 使った伸び率の方式と値（06 はこの列を見て、自動のトレンド補正を掛けるかを決める）
+    # 伸び率の方式と値（06 がトレンド補正を掛けるかの判断に使う）
     growth_cols = {
         "伸び率の方式"    : "file（実データ）" if args.file else growth_source,
         "伸び率の直接指定": "あり" if direct else "なし",
@@ -558,7 +517,7 @@ def main():
         "前年比_億円"     : round(diff, 2),
         "前年比率_%"      : round(diff / last_year_total * 100, 2),
         "予測人員"        : len(out_df),
-        "課税者数"        : n_taxable,  # 2026-09-09追加: 非課税者を除いた課税者数
+        "課税者数"        : n_taxable,
         "適用補正数"      : len(feature_reforms),
         "適用補正名"      : "|".join(r["name"] for r in feature_reforms) if feature_reforms else "なし",
         **growth_cols,
@@ -572,7 +531,7 @@ def main():
         print("\n過去年検証: スキップ（--no-backtest）。06 は前回の結果ファイルを使う")
     else:
         print("\n── 過去年検証（05 と同じ方法で過去年を予測し、実績と比べる） ──")
-        # 本番と同じ方式で検証する。直接指定・上乗せは過去年に当てはめられないので auto で検証し、その旨を記録する
+        # 直接指定・上乗せは過去年に当てはめられないため、auto で検証する
         bt_source = "auto" if direct else growth_source
         bt_label  = "auto（直接指定は検証不可）" if direct else growth_source
         bt_df = run_forecast_backtest(df_prep, feature_cols, config["lgbm_params"], bt_source, bt_label)
