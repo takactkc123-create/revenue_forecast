@@ -57,6 +57,7 @@ from config import (
     TAX_REFORM_SNAPSHOT_PATH, TRAIN_YEARS, TEST_YEAR,
     FEATURE_COLS, TARGET_COL, LGBM_PARAMS,
     VALIDATION_MODE, WF_MIN_TRAIN_YEARS, KEEP_NAN_COLS,
+    WF_STABLE_STD_MAX, WF_BIAS_ABS_MAX,
 )
 
 VAL_PATH    = "data/04out_val_result.csv"
@@ -65,6 +66,9 @@ WF_PATH     = "data/04out_walkforward_result.csv"
 
 
 # ─── 精度指標 ──────────────────────────────────────────────────────────────────
+
+## 指標の定義（mape・wmape・print_metrics・_agg_error）を変えるときは、07 の fig2・fig6（保存した結果から
+## 同じ指標を計算して図に描く）と README の評価指標の表も直す（2026-12-18）。
 
 ## 課税者1人ひとりの誤差率を同じ重みで平均（人数ベース）。
 ## 実績0円は分母にできないため除外 → 非課税者を課税と誤予測しても反映されない。
@@ -218,12 +222,12 @@ def run_walkforward_folds(
     avg_err = fold_summary["agg_error_pct"].mean()
     std_err = fold_summary["agg_error_pct"].std()
     print(f"\n  平均誤差率: {avg_err:+.2f}%  標準偏差: {std_err:.2f}%")
-    if std_err < 1.5:
-        print("  → フォールド間で安定（標準偏差 < 1.5%）")
+    if std_err < WF_STABLE_STD_MAX:
+        print(f"  → フォールド間で安定（標準偏差 < {WF_STABLE_STD_MAX:g}%）")
     else:
-        print("  → フォールド間で不安定（標準偏差 ≥ 1.5%）：特徴量または年度補正を見直すこと")
-    if abs(avg_err) < 1.0:
-        print("  → 系統的バイアスなし（平均誤差率 ±1%以内）")
+        print(f"  → フォールド間で不安定（標準偏差 ≥ {WF_STABLE_STD_MAX:g}%）：特徴量または年度補正を見直すこと")
+    if abs(avg_err) < WF_BIAS_ABS_MAX:
+        print(f"  → 系統的バイアスなし（平均誤差率 ±{WF_BIAS_ABS_MAX:g}%以内）")
     elif avg_err > 0:
         print(f"  → 全フォールドで過大予測傾向（平均 {avg_err:+.2f}%）")
     else:

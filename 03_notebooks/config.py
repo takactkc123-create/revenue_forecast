@@ -342,3 +342,6 @@ POPULATION_RATE: float | None = None
 #   最終モデルは 2020〜2025 全年度で学習する（実データ運用推奨）
 VALIDATION_MODE: str  = "standard"
 WF_MIN_TRAIN_YEARS: int = 2   # ウォークフォワードで使う最小訓練年数
+# ウォークフォワード検証の判定の基準（%。04 の表示と 07 の fig8 で使う。2026-12-18追加）
+WF_STABLE_STD_MAX: float = 1.5   # 安定: フォールド間の集計誤差率の標準偏差がこれ未満
+WF_BIAS_ABS_MAX: float   = 1.0   # 偏りなし: 平均集計誤差率の絶対値がこれ未満。fig8 の棒の色・緑の帯（±この値）にも使う

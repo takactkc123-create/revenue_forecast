@@ -39,7 +39,10 @@ from matplotlib.patches import Patch
 if os.path.basename(os.getcwd()) == "02_src_py":
     os.chdir("..")
 
-from config import PREDICT_YEAR, MODEL_CONFIG_PATH, CI_LABEL, CI_LOW_COL, CI_HIGH_COL
+from config import (
+    PREDICT_YEAR, MODEL_CONFIG_PATH, CI_LABEL, CI_LOW_COL, CI_HIGH_COL,
+    WF_STABLE_STD_MAX, WF_BIAS_ABS_MAX,
+)
 
 matplotlib.rcParams["font.family"] = ["MS Gothic", "Hiragino Sans", "DejaVu Sans"]
 matplotlib.rcParams["axes.unicode_minus"] = False
@@ -114,6 +117,7 @@ def fig2_error_distribution(val_df: pd.DataFrame, show: bool):
     ax.grid(axis="y", alpha=0.4)
 
     ax2 = axes[1]
+    # MAPE の定義は 04 の mape と同じ（実績0円を除く）。変えるときは 04・fig6・README の評価指標の表も直す（2026-12-18）
     mask   = val_df["年税額"] > 0
     mape_v = ((val_df.loc[mask, "pred_tax"] - val_df.loc[mask, "年税額"])
               / val_df.loc[mask, "年税額"] * 100).values
@@ -440,7 +444,8 @@ def fig6_metrics_dashboard(val_df: pd.DataFrame, yearly_df: pd.DataFrame, show: 
     test_mask = yearly_df["is_test"] if "is_test" in yearly_df.columns else pd.Series([False] * len(yearly_df))
     test_year = int(yearly_df.loc[test_mask, "年度"].iloc[0]) if test_mask.any() else int(yearly_df["年度"].max())
 
-    # 評価指標を計算
+    # 評価指標を計算。定義は 04 の mape・wmape・print_metrics・_agg_error と同じ（07 は円に丸めた予測で計算する）。
+    # 定義を変えるときは 04・fig2・README の評価指標の表も直す（2026-12-18）
     errors = val_df["error"].values
     y_true = val_df["年税額"].values
     y_pred = val_df["pred_tax"].values
@@ -616,11 +621,11 @@ def fig8_walkforward_report(yearly_df: pd.DataFrame, val_df: pd.DataFrame | None
     # ── サマリー統計 ────────────────────────────────────────────────────────────
     avg_err  = wf_df["agg_error_pct"].mean()
     std_err  = wf_df["agg_error_pct"].std()
-    stable_ok = std_err < 1.5
-    bias_ok   = abs(avg_err) < 1.0
+    stable_ok = std_err < WF_STABLE_STD_MAX
+    bias_ok   = abs(avg_err) < WF_BIAS_ABS_MAX
 
     if bias_ok:
-        bias_detail = f"平均誤差 {avg_err:+.2f}%（±1%以内）"
+        bias_detail = f"平均誤差 {avg_err:+.2f}%（±{WF_BIAS_ABS_MAX:g}%以内）"
     elif avg_err > 0:
         bias_detail = f"過大予測傾向  平均 {avg_err:+.2f}%"
     else:
@@ -686,7 +691,7 @@ def fig8_walkforward_report(yearly_df: pd.DataFrame, val_df: pd.DataFrame | None
     ok  = lambda f: "✓" if f else "✗"
     clr = lambda f: "#2e7d32" if f else "#c62828"
     judgments = [
-        (f"安定性  {ok(stable_ok)}  標準偏差 {std_err:.2f}%（目標 <1.5%）",    clr(stable_ok)),
+        (f"安定性  {ok(stable_ok)}  標準偏差 {std_err:.2f}%（目標 <{WF_STABLE_STD_MAX:g}%）",    clr(stable_ok)),
         (f"バイアス  {ok(bias_ok)}  {bias_detail}",                            clr(bias_ok)),
     ]
     for idx, (text, color) in enumerate(judgments):
@@ -705,20 +710,20 @@ def fig8_walkforward_report(yearly_df: pd.DataFrame, val_df: pd.DataFrame | None
         f"→{int(r['test_year'])}\n({p[0]}〜{p[-1]})"
         for (_, r), p in zip(wf_df.iterrows(), parts_list)
     ]
-    colors = ["#C44E52" if abs(v) > 1.0 else "#4C72B0" for v in wf_df["agg_error_pct"]]
+    colors = ["#C44E52" if abs(v) > WF_BIAS_ABS_MAX else "#4C72B0" for v in wf_df["agg_error_pct"]]
     bars   = ax2.bar(x, wf_df["agg_error_pct"], color=colors, alpha=0.85)
     ax2.bar_label(bars, labels=[f"{v:+.2f}%" for v in wf_df["agg_error_pct"]],
                   padding=3, fontsize=9)
     ax2.axhline(0, color="black", linewidth=0.8)
-    ax2.axhspan(-1, 1, alpha=0.12, color="green")
+    ax2.axhspan(-WF_BIAS_ABS_MAX, WF_BIAS_ABS_MAX, alpha=0.12, color="green")
     ax2.set_xticks(x)
     ax2.set_xticklabels(xlabels, fontsize=9)
     ax2.set_ylabel("合算誤差率（%）")
-    ax2.set_title("フォールド別 合算誤差率\n目標: ±1%以内")
+    ax2.set_title(f"フォールド別 合算誤差率\n目標: ±{WF_BIAS_ABS_MAX:g}%以内")
     ax2.legend(handles=[
-        Patch(facecolor="#4C72B0", alpha=0.85, label="誤差 ±1%以内"),
-        Patch(facecolor="#C44E52", alpha=0.85, label="誤差 ±1%超"),
-        Patch(facecolor="green",   alpha=0.2,  label="±1%帯"),
+        Patch(facecolor="#4C72B0", alpha=0.85, label=f"誤差 ±{WF_BIAS_ABS_MAX:g}%以内"),
+        Patch(facecolor="#C44E52", alpha=0.85, label=f"誤差 ±{WF_BIAS_ABS_MAX:g}%超"),
+        Patch(facecolor="green",   alpha=0.2,  label=f"±{WF_BIAS_ABS_MAX:g}%帯"),
     ], fontsize=8)
     ax2.grid(axis="y", alpha=0.4)
 
