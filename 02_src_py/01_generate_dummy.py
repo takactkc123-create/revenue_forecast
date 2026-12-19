@@ -39,7 +39,7 @@ from tax_reform import (
 )
 from config import (
     RANDOM_SEED, N_PER_YEAR, TURNOVER_RATE, POPULATION_GROWTH_RATES, GENDER_RATIO,
-    AGE_GROUPS, AGE_WEIGHTS, AGE_RANGE_BY_GROUP,
+    AGE_GROUPS, AGE_WEIGHTS, AGE_RANGE_BY_GROUP, AGE_BINS,
     HOUSING_PARAMS, HOUSING_PROB_BY_AGE,
     FURUSATO_PARAMS, RAW_DATA_PATH,
     TRAIN_YEARS, TEST_YEAR, ALL_INCOME_COLS, DEDUCTION_COLS,
@@ -53,6 +53,11 @@ _LIFE_INS_UPPER       = 70_000   # 生命保険料控除（住民税）
 _EARTHQUAKE_INS_UPPER = 25_000   # 地震保険料控除（住民税）
 _DISABILITY_AMOUNT    = 260_000  # 障害者控除（普通）
 _WIDOW_AMOUNT         = 260_000  # 寡婦控除
+
+# 区分ごとの値が、config の年齢区分（AGE_RANGE_BY_GROUP）とそろっているかを確かめる（2026-12-19追加）。
+# 住宅ローン控除の割合は、キーがないと 0 として扱われ、直し忘れに気づけないため
+assert len(AGE_WEIGHTS) == len(AGE_GROUPS), "config の AGE_WEIGHTS の個数が年齢区分の数と違う"
+assert set(HOUSING_PROB_BY_AGE) == set(AGE_GROUPS), "config の HOUSING_PROB_BY_AGE のキーが年齢区分と違う"
 
 
 def _generate_ages(rng: np.random.Generator, n: int) -> np.ndarray:
@@ -69,18 +74,8 @@ def _generate_ages(rng: np.random.Generator, n: int) -> np.ndarray:
 
 def _age_to_group(ages: np.ndarray) -> np.ndarray:
     """実年齢の配列から年齢区分ラベル（'20-24' 等）の配列を返す。"""
-    ages = np.asarray(ages)
-    conditions = [
-        ages < 25, ages < 30, ages < 35, ages < 40, ages < 45,
-        ages < 50, ages < 55, ages < 60, ages < 65, ages < 70,
-        ages < 75, ages < 80, ages < 85, ages < 90,
-    ]
-    choices = [
-        "20-24", "25-29", "30-34", "35-39", "40-44",
-        "45-49", "50-54", "55-59", "60-64", "65-69",
-        "70-74", "75-79", "80-84", "85-89",
-    ]
-    return np.select(conditions, choices, default="90over")
+    # AGE_BINS の両端（0 と 200）を除いた境目で、何番目の区分かを求める
+    return np.array(AGE_GROUPS)[np.digitize(ages, AGE_BINS[1:-1])]
 
 
 def _spouse_special_deduction(has_spouse_special: np.ndarray) -> np.ndarray:

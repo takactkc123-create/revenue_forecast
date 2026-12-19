@@ -41,7 +41,7 @@ if os.path.basename(os.getcwd()) == "02_src_py":
 
 from config import (
     PREDICT_YEAR, MODEL_CONFIG_PATH, CI_LABEL, CI_LOW_COL, CI_HIGH_COL,
-    WF_STABLE_STD_MAX, WF_BIAS_ABS_MAX,
+    WF_STABLE_STD_MAX, WF_BIAS_ABS_MAX, AGE_GROUPS,
 )
 
 matplotlib.rcParams["font.family"] = ["MS Gothic", "Hiragino Sans", "DejaVu Sans"]
@@ -52,13 +52,6 @@ YEARLY_PATH  = "data/04out_yearly_result.csv"
 VAL_PATH     = "data/04out_val_result.csv"
 WF_PATH      = "data/04out_walkforward_result.csv"
 MC_PATH      = MODEL_CONFIG_PATH
-
-# 2026-09-12変更: 旧「80以上」を 80-84 / 85-89 / 90over の3区分に分割（config.py と対応）
-AGE_ORDER = [
-    "20-24", "25-29", "30-34", "35-39", "40-44", "45-49",
-    "50-54", "55-59", "60-64", "65-69", "70-74", "75-79",
-    "80-84", "85-89", "90over",
-]
 
 
 def _save_fig(filename: str, show: bool, rect: list | None = None) -> None:
@@ -144,7 +137,7 @@ def fig3_age_breakdown(pred_df: pd.DataFrame, year: int, show: bool):
     summary = (
         pred_df.groupby("年齢区分")["pred_tax_amount"]
         .agg(合計_億円=lambda x: x.sum() / 1e8, 人員="count")
-        .reindex(AGE_ORDER).dropna()
+        .reindex(AGE_GROUPS).dropna()
     )
 
     fig, axes = plt.subplots(1, 2, figsize=(12, 5))

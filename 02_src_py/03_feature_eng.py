@@ -46,7 +46,7 @@ from tax_reform import (
 )
 from config import (
     RAW_DATA_PATH, PREPARED_DATA_PATH, SUMMARY_PATH,
-    FURUSATO_PARAMS, AGE_MAP, ALL_INCOME_COLS,
+    FURUSATO_PARAMS, AGE_MAP, AGE_BINS, ALL_INCOME_COLS,
     RAW_FEATURE_COLS, GENERATED_FEATURE_COLS,
     DEDUCTION_COLS, LEAK_COLS,
 )
@@ -133,11 +133,11 @@ def preprocess(df: pd.DataFrame) -> pd.DataFrame:
     # 効果: 除外しても MAE +1円 / WMAPE ±0.000pt と寄与はほぼない（重要度1.73%）。ダミーデータでは
     #       年齢の影響が所得列（年金収入等）に既に織り込まれているためと考えられる。
     if "年齢" in df.columns:
-        # 2026-09-12変更: 旧「80以上」を 80-84/85-89/90over に分割したため13区分→15区分
+        # 区分の境目と番号は config の年齢区分の表（AGE_RANGE_BY_GROUP）から計算したもの
         df["年齢区分番号"] = pd.cut(
             df["年齢"],
-            bins=[0, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 200],
-            labels=list(range(1, 16)),
+            bins=AGE_BINS,
+            labels=list(AGE_MAP.values()),
             right=False,
         ).astype(int)
     else:
