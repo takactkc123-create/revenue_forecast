@@ -68,6 +68,17 @@ def _year_axes(n_years: int, cell_size: tuple = (4, 3), n_cols: int = 3, **kwarg
     return fig, axes
 
 
+def _save_fig(filename: str, show: bool, rect: list | None = None) -> None:
+    """図を 04_datacheck/ に保存し、show のときは画面にも表示する（rect は全体の題名などを除いた、グラフを置く範囲）"""
+    plt.tight_layout(rect=rect)
+    path = os.path.join(SAVE_DIR, filename)
+    plt.savefig(path, dpi=150)
+    print(f"  → {path}")
+    if show:
+        plt.show()
+    plt.close()
+
+
 # %%
 def plot_taxable_ratio_by_year(df, show: bool = False):
     """fig0: 課税（年税額が0円でない）・非課税（0円）の人数を、年度別の棒グラフで比べる"""
@@ -90,13 +101,7 @@ def plot_taxable_ratio_by_year(df, show: bool = False):
 
     fig.suptitle("課税・非課税分布（年度別人数）")
 
-    plt.tight_layout()
-    path = os.path.join(SAVE_DIR, "fig0_課税・非課税分布.png")
-    plt.savefig(path, dpi=150)
-    print(f"  → {path}")
-    if show:
-        plt.show()
-    plt.close()
+    _save_fig("fig0_課税・非課税分布.png", show)
 
 
 # %%
@@ -114,13 +119,7 @@ def plot_hist_by_year(df, col, show: bool = False):
 
     fig.suptitle(f"{col} ヒストグラム")
 
-    plt.tight_layout()
-    path = os.path.join(SAVE_DIR, f"fig1_{col}_ヒストグラム.png")
-    plt.savefig(path, dpi=150)
-    print(f"  → {path}")
-    if show:
-        plt.show()
-    plt.close()
+    _save_fig(f"fig1_{col}_ヒストグラム.png", show)
 
 
 # %%
@@ -139,13 +138,7 @@ def plot_heatmap_TopBottom10(df, figsize=(10, 10), cmap='coolwarm', annot=True, 
     sns.heatmap(corr_top_bottom.to_frame(), annot=annot, fmt=".2f", cmap=cmap,
                 center=0, linewidths=0.5, cbar=False)
     plt.title("Feature Correlation with Target:Top10 & Bottom10", fontsize=10, fontweight="bold")
-    plt.tight_layout()
-    path = os.path.join(SAVE_DIR, "fig2_年税額との相関_上位10下位10.png")
-    plt.savefig(path, dpi=150)
-    print(f"  → {path}")
-    if show:
-        plt.show()
-    plt.close()
+    _save_fig("fig2_年税額との相関_上位10下位10.png", show)
 
 
 # %%
@@ -177,13 +170,7 @@ def boxplot_by_category(df, value_col, category, show: bool = False):
         )
         plt.xticks(rotation=45)
         plt.title(f"{value_col}　年齢区分別")
-        plt.tight_layout()
-        path = os.path.join(SAVE_DIR, f"fig3_{value_col}_年齢区分別_箱ひげ図.png")
-        plt.savefig(path, dpi=150)
-        print(f"  → {path}")
-        if show:
-            plt.show()
-        plt.close()
+        _save_fig(f"fig3_{value_col}_年齢区分別_箱ひげ図.png", show)
 
     elif category == "性別":
         plt.figure(figsize=(6, 5))
@@ -197,13 +184,7 @@ def boxplot_by_category(df, value_col, category, show: bool = False):
             showfliers=False
         )
         plt.title(f"{value_col}　性別")
-        plt.tight_layout()
-        path = os.path.join(SAVE_DIR, f"fig3_{value_col}_性別_箱ひげ図.png")
-        plt.savefig(path, dpi=150)
-        print(f"  → {path}")
-        if show:
-            plt.show()
-        plt.close()
+        _save_fig(f"fig3_{value_col}_性別_箱ひげ図.png", show)
 
     elif category == "both":
         plt.figure(figsize=(16, 5))
@@ -220,13 +201,7 @@ def boxplot_by_category(df, value_col, category, show: bool = False):
         plt.title(f"{value_col}　年齢区分×性別")
         handles, _ = plt.gca().get_legend_handles_labels()
         plt.legend(handles=handles, labels=[GENDER_LABELS[0], GENDER_LABELS[1]], title="性別")
-        plt.tight_layout()
-        path = os.path.join(SAVE_DIR, f"fig3_{value_col}_年齢区分×性別_箱ひげ図.png")
-        plt.savefig(path, dpi=150)
-        print(f"  → {path}")
-        if show:
-            plt.show()
-        plt.close()
+        _save_fig(f"fig3_{value_col}_年齢区分×性別_箱ひげ図.png", show)
 
     else:
         print("categoryは '年齢区分' / '性別' / 'both' のいずれかを指定してください")
@@ -257,13 +232,7 @@ def plot_salary_income_yearly(df, gross_col="給与収入", net_col="給与所�
         ax.set_xlabel("年度")
         ax.set_ylabel(f"金額（円・{label_agg}）")
 
-    plt.tight_layout()
-    path = os.path.join(SAVE_DIR, "fig4_給与収入と給与所得_年度推移.png")
-    plt.savefig(path, dpi=150)
-    print(f"  → {path}")
-    if show:
-        plt.show()
-    plt.close()
+    _save_fig("fig4_給与収入と給与所得_年度推移.png", show)
 
 
 # %%
@@ -289,13 +258,7 @@ def plot_income_total_by_year(df, cols=("事業所得_営業等", "不動産所�
     ax.set_title("・".join(yearly.columns) + "　所得合計の年度推移")
     ax.grid(axis="y", alpha=0.4)
     ax.legend()
-    plt.tight_layout()
-    path = os.path.join(SAVE_DIR, "fig5_事業所得_不動産所得_分離課税_年度推移.png")
-    plt.savefig(path, dpi=150)
-    print(f"  → {path}")
-    if show:
-        plt.show()
-    plt.close()
+    _save_fig("fig5_事業所得_不動産所得_分離課税_年度推移.png", show)
 
 
 # %%
@@ -324,13 +287,7 @@ def plot_scatter_by_year(df, x_col, y_col, show: bool = False):
         axes[i].set_ylabel(y_col)
         axes[i].legend(title="性別", loc="upper left")
     fig.suptitle(f"年度　{x_col} vs {y_col}")
-    plt.tight_layout()
-    path = os.path.join(SAVE_DIR, f"fig6_散布図_{x_col}と{y_col}.png")
-    plt.savefig(path, dpi=150)
-    print(f"  → {path}")
-    if show:
-        plt.show()
-    plt.close()
+    _save_fig(f"fig6_散布図_{x_col}と{y_col}.png", show)
 
 
 # %%
@@ -381,13 +338,7 @@ def plot_scatter_by_tax_bracket(df, x_col, y_col, show: bool = False):
     fig.suptitle(f"{x_col} vs {y_col}（所得税率区分別）")
     handles, labels = axes[0].get_legend_handles_labels()
     fig.legend(handles, labels, title="所得税率区分", loc="upper right", fontsize=7)
-    plt.tight_layout(rect=[0, 0, 1, 0.94])
-    path = os.path.join(SAVE_DIR, f"fig7_散布図_{x_col}と{y_col}.png")
-    plt.savefig(path, dpi=150)
-    print(f"  → {path}")
-    if show:
-        plt.show()
-    plt.close()
+    _save_fig(f"fig7_散布図_{x_col}と{y_col}.png", show, rect=[0, 0, 1, 0.94])
 
 
 # %%
@@ -414,24 +365,24 @@ def mock_teigaku_reduction(df, amount_per_person=10_000):
     reduction = np.minimum(reduction, df["年税額"])  # 減税は税額まで
 
     df["定額減税額"] = reduction
-    df["定額減税前_年税額"] = df["年税額"] - reduction
+    df["定額減税後_年税額"] = df["年税額"] - reduction
     return df
 
 
-def plot_teigaku_reduction_by_year(df, before_col="定額減税前_年税額",
+def plot_teigaku_reduction_by_year(df, after_col="定額減税後_年税額",
                                     reduction_col="定額減税額",
                                     show: bool = False):
     """fig8_1: 年度別の税額合計を、減税後の税額と減税額の積み上げで描く（合計が、減税がない場合の税額）"""
-    yearly = df.groupby("年度")[[before_col, reduction_col]].sum() / 1e8
+    yearly = df.groupby("年度")[[after_col, reduction_col]].sum() / 1e8
     years = yearly.index.tolist()
 
     fig, ax = plt.subplots(figsize=(8, 5))
-    ax.bar(years, yearly[before_col], label="年税額（減税額足す前）", color="#1f77b4")
-    ax.bar(years, yearly[reduction_col], bottom=yearly[before_col],
+    ax.bar(years, yearly[after_col], label="年税額（減税額足す前）", color="#1f77b4")
+    ax.bar(years, yearly[reduction_col], bottom=yearly[after_col],
            label="定額減税控除額", color="#e84393")
 
     for yr in years:
-        total = yearly.loc[yr, before_col] + yearly.loc[yr, reduction_col]
+        total = yearly.loc[yr, after_col] + yearly.loc[yr, reduction_col]
         ax.text(yr, total, f"{total:.1f}億円", ha="center", va="bottom")
 
     ax.set_xlabel("年度")
@@ -439,16 +390,10 @@ def plot_teigaku_reduction_by_year(df, before_col="定額減税前_年税額",
     ax.set_title("定額減税の影響（年度別税額推移）")
     ax.set_xticks(years)
     ax.legend()
-    plt.tight_layout()
-    path = os.path.join(SAVE_DIR, "fig8_1_定額減税_年度別.png")
-    plt.savefig(path, dpi=150)
-    print(f"  → {path}")
-    if show:
-        plt.show()
-    plt.close()
+    _save_fig("fig8_1_定額減税_年度別.png", show)
 
 
-def plot_teigaku_reduction_by_age_gender(df, before_col="定額減税前_年税額",
+def plot_teigaku_reduction_by_age_gender(df, after_col="定額減税後_年税額",
                                           reduction_col="定額減税額", agg="sum",
                                           show: bool = False):
     """fig8_2: fig8_1 と同じ積み上げを、年度ごとに年齢区分×性別で描く（agg は "sum" か "mean"）"""
@@ -469,15 +414,15 @@ def plot_teigaku_reduction_by_age_gender(df, before_col="定額減税前_年税�
         for gi, (gender, color, label) in enumerate(gender_settings):
             grouped = (
                 df_year[df_year["性別"] == gender]
-                .groupby("年齢区分")[[before_col, reduction_col]]
+                .groupby("年齢区分")[[after_col, reduction_col]]
                 .agg(agg)
                 .reindex(age_order)
                 .fillna(0)
             )
             offset = (gi - 0.5) * width
-            ax.bar(x + offset, grouped[before_col], width, color=color, alpha=0.9,
+            ax.bar(x + offset, grouped[after_col], width, color=color, alpha=0.9,
                    label=f"{label}（減税後）" if i == 0 else None)
-            ax.bar(x + offset, grouped[reduction_col], width, bottom=grouped[before_col],
+            ax.bar(x + offset, grouped[reduction_col], width, bottom=grouped[after_col],
                    color=color, alpha=0.4, hatch="//",
                    label=f"{label}（定額減税）" if i == 0 else None)
 
@@ -491,16 +436,10 @@ def plot_teigaku_reduction_by_age_gender(df, before_col="定額減税前_年税�
     fig.suptitle(f"定額減税の影響（年齢区分×性別・{label_agg}）")
     handles, labels = axes[0].get_legend_handles_labels()
     fig.legend(handles, labels, loc="upper right", fontsize=7, ncol=2)
-    plt.tight_layout(rect=[0, 0, 1, 0.94])
-    path = os.path.join(SAVE_DIR, f"fig8_2_定額減税_年齢区分×性別_{label_agg}.png")
-    plt.savefig(path, dpi=150)
-    print(f"  → {path}")
-    if show:
-        plt.show()
-    plt.close()
+    _save_fig(f"fig8_2_定額減税_年齢区分×性別_{label_agg}.png", show, rect=[0, 0, 1, 0.94])
 
 
-def plot_teigaku_reduction_yearly_by_age(df, before_col="定額減税前_年税額",
+def plot_teigaku_reduction_yearly_by_age(df, after_col="定額減税後_年税額",
                                           reduction_col="定額減税額", agg="sum",
                                           show: bool = False):
     """fig8_3: fig8_1 と同じ積み上げの推移を、年齢区分ごとに性別で分けて描く（agg は "sum" か "mean"）"""
@@ -524,15 +463,15 @@ def plot_teigaku_reduction_yearly_by_age(df, before_col="定額減税前_年税�
         for gi, (gender, color, label) in enumerate(gender_settings):
             grouped = (
                 df_age[df_age["性別"] == gender]
-                .groupby("年度")[[before_col, reduction_col]]
+                .groupby("年度")[[after_col, reduction_col]]
                 .agg(agg)
                 .reindex(years)
                 .fillna(0)
             )
             offset = (gi - 0.5) * width
-            ax.bar(x + offset, grouped[before_col], width, color=color, alpha=0.9,
+            ax.bar(x + offset, grouped[after_col], width, color=color, alpha=0.9,
                    label=f"{label}（減税後）" if i == 0 else None)
-            ax.bar(x + offset, grouped[reduction_col], width, bottom=grouped[before_col],
+            ax.bar(x + offset, grouped[reduction_col], width, bottom=grouped[after_col],
                    color=color, alpha=0.4, hatch="//",
                    label=f"{label}（定額減税）" if i == 0 else None)
 
@@ -550,13 +489,7 @@ def plot_teigaku_reduction_yearly_by_age(df, before_col="定額減税前_年税�
     fig.suptitle(f"定額減税の影響（年齢区分別・{label_agg}）")
     handles, labels = axes[0].get_legend_handles_labels()
     fig.legend(handles, labels, loc="upper right", fontsize=7, ncol=2)
-    plt.tight_layout(rect=[0, 0, 1, 0.94])
-    path = os.path.join(SAVE_DIR, f"fig8_3_定額減税_年齢区分別推移_{label_agg}.png")
-    plt.savefig(path, dpi=150)
-    print(f"  → {path}")
-    if show:
-        plt.show()
-    plt.close()
+    _save_fig(f"fig8_3_定額減税_年齢区分別推移_{label_agg}.png", show, rect=[0, 0, 1, 0.94])
 
 
 def main():

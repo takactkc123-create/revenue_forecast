@@ -335,9 +335,9 @@ def check_reform_snapshot(path: str = TAX_REFORM_SNAPSHOT_PATH) -> bool:
 
 # ─── 補正関数 ──────────────────────────────────────────────────────────────────
 def _apply_teigaku_reduction(df: pd.DataFrame, params: dict) -> pd.DataFrame:
-    """定額減税: 施行年の税額に本人分の1万円を足し、一時的な減税を除いて学習させる
+    """定額減税: 施行年の課税者の税額に本人分の1万円を足し、一時的な減税を除いて学習させる
 
-    扶養親族の分は足さない。今は無効。実データは減税前の税額に直してから使い、ダミーデータには減税が
+    非課税（0円）の人は減税を受けていないので足さない。扶養親族の分も足さない。今は無効。実データは減税前の税額に直してから使い、ダミーデータには減税が
     ないため（ダミーデータで有効にすると、予測が過大になる）
     """
     amount   = int(params["amount_per_person"])
@@ -346,7 +346,7 @@ def _apply_teigaku_reduction(df: pd.DataFrame, params: dict) -> pd.DataFrame:
     if "年度" not in df.columns:
         return df
 
-    mask = df["年度"] == eff_year
+    mask = (df["年度"] == eff_year) & (df[TARGET_COL] > 0)
     n    = int(mask.sum())
     if n == 0:
         return df

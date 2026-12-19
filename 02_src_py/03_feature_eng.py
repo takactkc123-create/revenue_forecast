@@ -101,14 +101,16 @@ def preprocess(df: pd.DataFrame) -> pd.DataFrame:
     # ── 年齢区分の番号 ──────────────────────────────────────────────────────────
     # 区分の順番（若い → 高齢）を保って数値にする。年齢の列がなければ、年齢区分のラベルから変換する
     if "年齢" in df.columns:
-        df["年齢区分番号"] = pd.cut(
-            df["年齢"],
-            bins=AGE_BINS,
-            labels=list(AGE_MAP.values()),
-            right=False,
-        ).astype(int)
+        age_col = "年齢"
+        codes   = pd.cut(df["年齢"], bins=AGE_BINS, labels=list(AGE_MAP.values()), right=False)
     else:
-        df["年齢区分番号"] = df["年齢区分"].map(AGE_MAP).fillna(7).astype(int)
+        age_col = "年齢区分"
+        codes   = df["年齢区分"].map(AGE_MAP)
+    unknown = codes.isna()
+    if unknown.any():
+        raise ValueError(f"{age_col}に、config の AGE_RANGE_BY_GROUP で区分できない値があります"
+                         f"（{int(unknown.sum()):,}件）: {df.loc[unknown, age_col].unique()[:10].tolist()}")
+    df["年齢区分番号"] = codes.astype(int)
 
     # ── 前年の値 ────────────────────────────────────────────────────────────────
     # 前年の行がない人（最初の年の全員・転入・新規課税）は欠損のまま残し、継続者フラグで区別する。
