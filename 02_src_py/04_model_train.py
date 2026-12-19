@@ -331,7 +331,7 @@ def main():
 
     ratio = metrics_test["MAE"] / metrics_train["MAE"] if metrics_train["MAE"] > 0 else float("inf")
     if mode == "retrain_all":
-        print(f"\n  ※ retrain_all モード: 訓練精度は 2020〜2025 in-sample、テスト精度は fold4 out-of-sample。")
+        print(f"\n  ※ retrain_all モード: 訓練精度は {final_train_years[0]}〜{final_train_years[-1]}年の in-sample、テスト精度は最終フォールドの out-of-sample。")
     elif ratio > 2.0:
         print(f"\n  訓練/テスト MAE 比: [!] 過学習の疑い（訓練の {ratio:.1f}x）")
     elif ratio > 1.5:

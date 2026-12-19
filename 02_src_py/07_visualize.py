@@ -125,7 +125,7 @@ def fig2_error_distribution(val_df: pd.DataFrame, show: bool):
 def fig3_age_breakdown(pred_df: pd.DataFrame, year: int, show: bool):
     """年齢区分別の合計税額と人数を棒グラフで描く"""
     if "年齢区分" not in pred_df.columns:
-        print("  age_group 列なし → fig3 スキップ")
+        print("  年齢区分の列なし → fig3 スキップ")
         return
 
     summary = (

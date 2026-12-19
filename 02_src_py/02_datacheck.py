@@ -476,7 +476,7 @@ def plot_teigaku_reduction_by_age_gender(df, before_col="定額減税前_年税�
             )
             offset = (gi - 0.5) * width
             ax.bar(x + offset, grouped[before_col], width, color=color, alpha=0.9,
-                   label=f"{label}（減税前）" if i == 0 else None)
+                   label=f"{label}（減税後）" if i == 0 else None)
             ax.bar(x + offset, grouped[reduction_col], width, bottom=grouped[before_col],
                    color=color, alpha=0.4, hatch="//",
                    label=f"{label}（定額減税）" if i == 0 else None)
@@ -531,7 +531,7 @@ def plot_teigaku_reduction_yearly_by_age(df, before_col="定額減税前_年税�
             )
             offset = (gi - 0.5) * width
             ax.bar(x + offset, grouped[before_col], width, color=color, alpha=0.9,
-                   label=f"{label}（減税前）" if i == 0 else None)
+                   label=f"{label}（減税後）" if i == 0 else None)
             ax.bar(x + offset, grouped[reduction_col], width, bottom=grouped[before_col],
                    color=color, alpha=0.4, hatch="//",
                    label=f"{label}（定額減税）" if i == 0 else None)
